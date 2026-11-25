@@ -5,9 +5,7 @@ from __future__ import annotations
 import warnings
 
 import numpy as np
-
 from reborn.detector import PADAssembler, PADGeometryList
-
 
 from src.preprocessing.geometry import _KNOWN_DESCS, extract_panels_from_canvas
 from src.preprocessing.normalize import LCN_WINDOW_DEFAULT, gcn, lcn

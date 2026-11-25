@@ -31,13 +31,13 @@ from src.evaluation.benchmark import (
     SPLIT_TRAIN,
     SPLIT_VAL,
     run_patch_agg,
-    save_split_artifact,
 )
 from src.evaluation.metrics import RECALL_FPR_KEYS, RECALL_FPR_TARGETS
 from src.hitfinders.base import Hitfinder
+from src.models.ssl import DROP_PATH_RATE_DEFAULT, HEAD_INIT_DEFAULT
 from src.models.supervised import build_supervised_model
+from src.training.checkpoint_io import atomic_torch_save, atomic_write
 from src.training.inference_results import (
-    INFERENCE_RESULTS_NAME,
     RESULTS_NAME,
     SPLIT_RESULT_KEYS,
     assess_training,
@@ -50,7 +50,6 @@ from src.training.inference_results import (
     wandb_enabled,
     write_scores,
 )
-from src.models.ssl import DROP_PATH_RATE_DEFAULT, HEAD_INIT_DEFAULT
 from src.training.recipe import (
     DEFAULT_LAYER_DECAY,
     DEFAULT_WARMUP_EPOCHS,
@@ -58,7 +57,6 @@ from src.training.recipe import (
     apply_lr_schedule,
     build_optimizer,
 )
-from src.training.checkpoint_io import atomic_torch_save, atomic_write
 from src.training.train_supervised import _set_seeds, train_one_epoch
 from src.training.wandb_identity import resolve_wandb_id, wandb_id_for_training
 

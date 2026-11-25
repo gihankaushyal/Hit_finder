@@ -2,16 +2,24 @@
 
 from __future__ import annotations
 
+import warnings
 from collections.abc import Callable
 from pathlib import Path
-
-import warnings
 
 import h5py
 import numpy as np
 import torch
 from torch.utils.data import Dataset
 
+from src.data.frame_cache import CacheMissError, FrameCache
+from src.hitfinders.base import Hitfinder
+from src.preprocessing.augment import (
+    PAD_BORDER_DEFAULT,
+    pad_border,
+    random_cutout,
+    random_flip,
+    random_rot90,
+)
 from src.preprocessing.geometry import get_assembler, get_geometry
 from src.preprocessing.io import (
     count_frames,
@@ -20,16 +28,6 @@ from src.preprocessing.io import (
     read_frame,
     read_image,
 )
-from src.data.frame_cache import CacheMissError, FrameCache
-from src.hitfinders.base import Hitfinder
-from src.utils.config import DEFAULT_SEED
-from src.preprocessing.augment import (
-    PAD_BORDER_DEFAULT,
-    pad_border,
-    random_cutout,
-    random_flip,
-    random_rot90,
-)
 from src.preprocessing.normalize import gcn, lcn
 from src.preprocessing.pipeline import (
     _to_2d,
@@ -37,6 +35,7 @@ from src.preprocessing.pipeline import (
     fill_gaps_after_gcn,
     get_valid_mask_for_frame,
 )
+from src.utils.config import DEFAULT_SEED
 
 # Bound on retry attempts in AsymmetricCXIDataset.__getitem__'s crop loop:
 # at most this many draws per requested crop before giving up and returning

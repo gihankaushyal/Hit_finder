@@ -52,13 +52,20 @@ from src.models.ssl import (
     HEAD_INIT_DEFAULT,
     build_ssl_classifier,
 )
-from src.training.recipe import DEFAULT_LAYER_DECAY, DEFAULT_WARMUP_EPOCHS, LR_CONSTANT
+from src.training.checkpoint_io import TMP_GLOB
+from src.training.inference_results import (
+    INFERENCE_RESULTS_NAME,
+    INFERENCE_SCORES_NAME,
+    RESULTS_NAME,
+    SCORES_NAME,
+)
 from src.training.lodo import (
     LAST_CHECKPOINT_NAME,
     _train_fold,
     build_sessions,
     check_crop_options,
 )
+from src.training.recipe import DEFAULT_LAYER_DECAY, DEFAULT_WARMUP_EPOCHS, LR_CONSTANT
 from src.training.run_naming import (
     SSL_FINETUNE_CONVENTION,
     SSL_FINETUNE_EXAMPLE,
@@ -68,13 +75,6 @@ from src.training.run_naming import (
     expand_finetune_prefix,
     fold_run_name,
     validate_run_name_prefix,
-)
-from src.training.checkpoint_io import TMP_GLOB
-from src.training.inference_results import (
-    INFERENCE_RESULTS_NAME,
-    INFERENCE_SCORES_NAME,
-    RESULTS_NAME,
-    SCORES_NAME,
 )
 from src.training.wandb_identity import override_hook_from_cfg
 from src.utils.config import apply_seed_override, load_config, seed_arg

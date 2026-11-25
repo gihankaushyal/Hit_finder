@@ -12,7 +12,6 @@ from src.data.dataset import (
     POSITIVE_JITTER_NONE,
     SSL_MIN_VALID_FRAC_DEFAULT,
     AsymmetricCXIDataset,
-    MultiFrameCXIDataset,
     SSLPretrainCXIDataset,
     UnlabeledDataset,
 )
