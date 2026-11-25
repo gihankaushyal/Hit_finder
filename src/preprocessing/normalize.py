@@ -2,8 +2,13 @@
 
 from __future__ import annotations
 
+from typing import TYPE_CHECKING
+
 import numpy as np
 from scipy.ndimage import uniform_filter
+
+if TYPE_CHECKING:
+    import torch
 
 GCN_EPSILON: float = 1e-6
 # Chosen via eps ablation (notebooks/pipeline_debug.ipynb, 2026-08-17): floors the
