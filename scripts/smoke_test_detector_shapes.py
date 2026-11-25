@@ -27,9 +27,9 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).parent.parent))
 
+from src.preprocessing.augment import PAD_BORDER_DEFAULT, pad_border
 from src.preprocessing.geometry import get_assembler, get_geometry
 from src.preprocessing.io import read_detector_description, read_frame
-from src.preprocessing.augment import PAD_BORDER_DEFAULT, pad_border
 from src.preprocessing.pipeline import assemble_only
 
 DATA_ROOT = Path("/data/bioxfel/user/gihan/Resonet/production")

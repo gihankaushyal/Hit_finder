@@ -32,10 +32,10 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from src.data.dataset import CROP_SIZE, _load_gcn_frame  # noqa: E402
 from src.evaluation.benchmark import (  # noqa: E402
+    INFERENCE_BATCH_SIZE_DEFAULT,
     SPLIT_CROSS_DETECTOR,
     SPLIT_IN_DOMAIN_TEST,
     SPLIT_VAL,
-    INFERENCE_BATCH_SIZE_DEFAULT,
     VOTE_SCORE_THRESHOLD,
     _tie_aware_ap,
     _tie_aware_auc,

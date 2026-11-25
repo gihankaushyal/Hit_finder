@@ -3,6 +3,7 @@
 import pytest
 import torch
 from torch.utils.data import DataLoader, TensorDataset
+
 from src.training.train_supervised import train_one_epoch
 
 

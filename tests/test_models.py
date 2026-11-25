@@ -2,6 +2,7 @@
 
 import pytest
 import torch
+
 from src.models.supervised import build_supervised_model
 
 

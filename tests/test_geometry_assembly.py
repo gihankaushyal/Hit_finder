@@ -2,9 +2,6 @@
 
 from __future__ import annotations
 
-from pathlib import Path
-from unittest.mock import MagicMock, patch
-
 import numpy as np
 import pytest
 
@@ -75,7 +72,6 @@ class TestGetGeometry:
         assert pads.defines_slicing()
 
     def test_caches_geometry(self):
-        from src.preprocessing.geometry import _GEOM_CACHE
 
         # Pre-warm then verify same object returned
         pads1 = get_geometry("EIGER 4M")

@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import json
 from pathlib import Path
 
 import h5py
@@ -494,6 +493,7 @@ class _ExistingRunApi:
 class TestPretrainFreshStartWandbId:
     def _setup(self, tmp_path, monkeypatch, existing):
         import wandb
+
         from src.training import wandb_identity as wi
 
         cfg = _tiny_cfg(tmp_path / "ckpt")

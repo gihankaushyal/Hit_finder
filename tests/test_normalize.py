@@ -3,9 +3,8 @@
 from __future__ import annotations
 
 import numpy as np
-import pytest
 
-from src.preprocessing.normalize import GCN_EPSILON, LCN_EPSILON, gcn, lcn
+from src.preprocessing.normalize import gcn, lcn
 
 _H, _W = 64, 64
 
@@ -191,7 +190,6 @@ class TestLCNTorch:
         np.testing.assert_allclose(got, want, rtol=1e-4, atol=1e-4)
 
     def test_invalid_pixels_are_zeroed(self) -> None:
-        import numpy as np
         import torch
 
         from src.preprocessing.normalize import lcn_torch

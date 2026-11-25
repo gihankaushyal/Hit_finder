@@ -61,7 +61,7 @@ from src.evaluation.benchmark import (  # noqa: E402
     build_lodo_folds,
     build_session_stratified_split,
 )
-from src.evaluation.metrics import average_precision, auc_roc  # noqa: E402
+from src.evaluation.metrics import auc_roc, average_precision  # noqa: E402
 from src.hitfinders import get_hitfinder  # noqa: E402
 from src.models.ssl import build_ssl_classifier  # noqa: E402
 from src.models.supervised import build_supervised_model  # noqa: E402

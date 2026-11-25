@@ -1,6 +1,4 @@
 import math
-import tempfile
-from pathlib import Path
 
 import numpy as np
 import pytest
@@ -25,8 +23,8 @@ from src.evaluation.benchmark import (
 from src.evaluation.metrics import (
     RECALL_FPR_KEYS,
     RECALL_FPR_TARGETS,
-    average_precision,
     auc_roc,
+    average_precision,
     f1_at_optimal_threshold,
     recall_at_fpr,
     recall_at_fprs,
