@@ -942,13 +942,39 @@ def test_crop_options_require_a_run_suffix() -> None:
             check(jitter, within, "", "resnet18-asymmetric-v2-fold4-seed42")
 
 
+def test_crop_options_run_suffix_must_name_the_arm() -> None:
+    """A typed suffix cannot send one crop arm into another arm's run directory."""
+    from src.training.lodo import require_run_suffix_for_crop_options as check
+
+    arms = {
+        ("uniform", True): "jitter",
+        ("uniform", False): "jitteronly",
+        ("none", True): "inframe",
+    }
+    for (jitter, within), token in arms.items():
+        check(jitter, within, f"-{token}", "x")
+        check(jitter, within, token, "x")  # the dash is optional
+        check(jitter, within, f"-careful-{token}", "x")  # recipe prefix is fine
+        for other in set(arms.values()) - {token}:
+            for suffix in (f"-{other}", f"-careful-{other}"):
+                with pytest.raises(ValueError, match="must end in"):
+                    check(jitter, within, suffix, "x")
+        with pytest.raises(ValueError, match="must end in"):
+            check(jitter, within, "-careful", "x")  # the recipe baseline's suffix
+        with pytest.raises(ValueError, match="must end in"):
+            check(jitter, within, f"-{token}-pt100", "x")  # token must come last
+    check(
+        "none", False, "-careful", "x"
+    )  # no crop option: any suffix is the caller's own
+
+
 def test_check_crop_options_validates_values_and_demands_a_suffix() -> None:
     from src.training.lodo import check_crop_options
 
     check_crop_options({})  # defaults: nothing to check
     check_crop_options(
         {
-            "asymmetric": {"positive_jitter": "uniform"},
+            "asymmetric": {"positive_jitter": "uniform", "crop_within_frame": True},
             "wandb": {"run_suffix": "-jitter"},
         }
     )

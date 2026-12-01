@@ -173,7 +173,12 @@ def inframe_centring_shift(centroids: np.ndarray, shape: tuple[int, int]) -> np.
     `centroids` are [x, y] in the un-padded frame of `shape`. A peak closer than CROP // 2 px
     to the real frame edge cannot be centred inside the frame, so `_path_a_crop` clips the
     window and the peak ends up off-centre by this amount.
+
+    Raises ValueError on a non-finite centroid: `_path_a_crop` raises on one too, and a NaN
+    would otherwise count as "not shifted" and understate the share.
     """
+    if not np.isfinite(centroids).all():
+        raise ValueError("inframe_centring_shift: non-finite centroid")
     pad = PAD_BORDER_DEFAULT
     top_min, top_max, left_min, left_max = _crop_bounds(
         shape[0] + 2 * pad, shape[1] + 2 * pad, CROP, True
@@ -190,17 +195,24 @@ def summarise_shift(per_frame: list[np.ndarray]) -> dict:
     """Share of positives off-centre and their mean shift, every frame weighted equally.
 
     The dataset draws one peak per crop uniformly within a frame, so a peak of a frame with
-    n peaks counts 1/n.
+    n peaks counts 1/n. `shift_mean_all_px` averages over all positives (the unshifted ones
+    count as 0 px); `shift_mean_when_shifted_px` over the shifted ones only (0.0 if none).
     """
     per_frame = [s for s in per_frame if s.size]
     if not per_frame:
         return {"n_frames": 0}
     values = np.concatenate(per_frame)
     weights = np.concatenate([np.full(s.size, 1.0 / s.size) for s in per_frame])
+    shifted = (values > 0).astype(float)
+    p_shifted = float(np.average(shifted, weights=weights))
+    when_shifted = (
+        float(np.average(values, weights=weights * shifted)) if p_shifted > 0 else 0.0
+    )
     return {
         "n_frames": len(per_frame),
-        "p_shifted": float(np.average((values > 0).astype(float), weights=weights)),
-        "shift_mean_px": float(np.average(values, weights=weights)),
+        "p_shifted": p_shifted,
+        "shift_mean_all_px": float(np.average(values, weights=weights)),
+        "shift_mean_when_shifted_px": when_shifted,
     }
 
 
@@ -314,7 +326,8 @@ def main() -> None:
         if sc.get("n_frames"):
             print(
                 f"  inframe_centring         P(shifted)={sc['p_shifted']:.2f} "
-                f"mean shift={sc['shift_mean_px']:.1f} px"
+                f"mean shift (all positives)={sc['shift_mean_all_px']:.1f} px, "
+                f"(shifted only)={sc['shift_mean_when_shifted_px']:.1f} px"
             )
     if args.out:
         Path(args.out).parent.mkdir(parents=True, exist_ok=True)

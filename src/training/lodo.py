@@ -22,6 +22,7 @@ from src.data.dataset import (
     CROP_SIZE,
     POSITIVE_JITTER_EDGE_PAD,
     POSITIVE_JITTER_NONE,
+    POSITIVE_JITTER_UNIFORM,
     POSITIVE_JITTERS,
 )
 from src.data.frame_cache import FrameCache, verify_cache_or_raise
@@ -233,17 +234,40 @@ def check_crop_options(cfg: dict) -> None:
     )
 
 
+# Last dash-separated word of the run suffix that each non-default crop arm must carry, so a
+# typed --run-suffix cannot send one arm into another arm's run directory (the ViT configs
+# take their suffix from the command line, not from the YAML).
+CROP_ARM_SUFFIX_TOKENS = {
+    (POSITIVE_JITTER_UNIFORM, True): "jitter",
+    (POSITIVE_JITTER_UNIFORM, False): "jitteronly",
+    (POSITIVE_JITTER_NONE, True): "inframe",
+}
+
+
 def require_run_suffix_for_crop_options(
     positive_jitter: str, crop_within_frame: bool, run_suffix: str, baseline_name: str
 ) -> None:
-    """A run with a non-default crop distribution must not share the baseline's directory."""
-    if (
-        positive_jitter != POSITIVE_JITTER_NONE or crop_within_frame
-    ) and not run_suffix:
+    """A run with a non-default crop distribution must not share another arm's directory.
+
+    The suffix must exist (else the run lands in the baseline directory) and must end in the
+    word that names the arm: jitter, jitteronly or inframe (a recipe prefix such as
+    `careful-` may come before it).
+    """
+    if positive_jitter == POSITIVE_JITTER_NONE and not crop_within_frame:
+        return
+    if not run_suffix:
         raise ValueError(
             "positive_jitter / crop_within_frame are set but wandb.run_suffix is empty; the run "
             f"would resolve to the baseline directory {baseline_name}. "
             "Set a run suffix (e.g. -jitter)."
+        )
+    token = CROP_ARM_SUFFIX_TOKENS.get((positive_jitter, crop_within_frame))
+    if token is not None and run_suffix.lstrip("-").split("-")[-1] != token:
+        raise ValueError(
+            f"positive_jitter={positive_jitter!r} with crop_within_frame={crop_within_frame} is "
+            f"the '{token}' arm, but wandb.run_suffix is {run_suffix!r}: it must end in "
+            f"'{token}' (e.g. -{token} or -careful-{token}) so the run cannot land in another "
+            "arm's directory."
         )
 
 

@@ -95,3 +95,28 @@ def test_resnet_suffixes_do_not_collide_with_existing_arms():
     ]
     assert len(set(suffixes)) == len(suffixes)
     assert set(suffixes) == {"-jitter", "-jitteronly", "-inframe"}
+
+
+# The ViT scripts take the suffix from --run-suffix; train_ssl_finetune sets it as
+# cfg["wandb"]["run_suffix"] = f"-{suffix}" before calling check_crop_options.
+VIT_CLI_SUFFIX = {
+    SSL + "mae_finetune_jitter.yaml": "jitter",
+    SSL + "mae_finetune_jitteronly.yaml": "jitteronly",
+    SSL + "mae_finetune_inframe.yaml": "inframe",
+    SSL + "mae_finetune_careful_jitter.yaml": "careful-jitter",
+    SSL + "mae_finetune_careful_jitteronly.yaml": "careful-jitteronly",
+    SSL + "mae_finetune_careful_inframe.yaml": "careful-inframe",
+}
+TYPED_SUFFIXES = sorted(set(VIT_CLI_SUFFIX.values()) | {"careful", "lpft-jitter"})
+
+
+@pytest.mark.parametrize("config,right", VIT_CLI_SUFFIX.items())
+def test_vit_arm_takes_only_a_suffix_that_names_it(config, right):
+    for typed in TYPED_SUFFIXES:
+        cfg = _load(config)
+        cfg.setdefault("wandb", {})["run_suffix"] = f"-{typed}"
+        if typed.split("-")[-1] == right.split("-")[-1]:
+            check_crop_options(cfg)
+        else:
+            with pytest.raises(ValueError, match="must end in"):
+                check_crop_options(cfg)

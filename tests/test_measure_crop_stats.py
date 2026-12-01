@@ -60,8 +60,54 @@ def test_summarise_shift_weights_each_frame_equally():
     # frame 1: four peaks at weight 0.25; frame 2: one peak at weight 1
     assert s["n_frames"] == 2
     assert s["p_shifted"] == pytest.approx((0.25 + 1.0) / 2)
-    assert s["shift_mean_px"] == pytest.approx((0.25 * 100.0 + 50.0) / 2)
+    # unshifted peaks count as 0 px in the first mean, and are left out of the second
+    assert s["shift_mean_all_px"] == pytest.approx((0.25 * 100.0 + 50.0) / 2)
+    assert s["shift_mean_when_shifted_px"] == pytest.approx(
+        (0.25 * 100.0 + 50.0) / (0.25 + 1.0)
+    )
+    none_shifted = mcs.summarise_shift([np.zeros(3)])
+    assert none_shifted["p_shifted"] == 0.0
+    assert none_shifted["shift_mean_when_shifted_px"] == 0.0
     assert mcs.summarise_shift([]) == {"n_frames": 0}
+
+
+def test_inframe_centring_shift_refuses_a_non_finite_centroid():
+    import pytest
+
+    valid, peaks = _frame()
+    bad = np.vstack([peaks, [np.nan, 10.0]])
+    with pytest.raises(ValueError, match="non-finite"):
+        mcs.inframe_centring_shift(bad, valid.shape)
+
+
+def test_inframe_centring_shift_equals_what_path_a_crop_does():
+    """The helper must agree with the window the dataset's crop function really cuts."""
+    from src.data.dataset import _crop_bounds, _path_a_crop
+
+    h, w = 600, 700
+    maps = mcs.stack_maps(np.ones((h, w), dtype=bool))
+    ph, pw = maps.shape[:2]
+    bounds = _crop_bounds(ph, pw, mcs.CROP, True)
+    rng = np.random.default_rng(0)
+    peaks = np.vstack(
+        [
+            rng.uniform(0, [w, h], size=(200, 2)),
+            [[0.5, 0.5], [w - 0.5, h - 0.5], [100.5, 300.5], [336.5, 300.5]],
+        ]
+    )
+    expected = mcs.inframe_centring_shift(peaks, (h, w))
+    half = mcs.CROP // 2
+    observed = []
+    for p in peaks:
+        padded = (p + mcs.PAD_BORDER_DEFAULT)[None].astype(np.float32)
+        crop, _ = _path_a_crop(maps, padded, rng, ph, pw, mcs.CROP, None, bounds)
+        top, left = int(crop[0, 0, mcs._ROW]), int(crop[0, 0, mcs._COL])
+        cx, cy = int(round(float(padded[0, 0]))), int(round(float(padded[0, 1])))
+        observed.append(max(abs(left - (cx - half)), abs(top - (cy - half))))
+    assert np.array_equal(expected, np.array(observed, dtype=float))
+    assert (
+        0 < (expected > 0).mean() < 1
+    )  # the set covers both shifted and centred peaks
 
 
 def test_centred_within_frame_mode_keeps_its_peak_and_stays_off_the_pad():
