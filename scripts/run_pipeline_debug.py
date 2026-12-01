@@ -23,22 +23,22 @@ import h5py
 import numpy as np
 import torch
 
+from src.data.dataset import _crop_within_margin
+from src.hitfinders.gpu import GPUHitfinder
+from src.preprocessing.augment import pad_border
+from src.preprocessing.geometry import get_assembler, get_geometry
 from src.preprocessing.io import (
     count_frames,
-    read_embedded_labels,
     read_detector_description,
+    read_embedded_labels,
     read_frame,
 )
-from src.preprocessing.geometry import get_assembler, get_geometry
 from src.preprocessing.normalize import gcn, lcn
-from src.preprocessing.augment import pad_border
 from src.preprocessing.pipeline import (
     assemble_only,
     fill_gaps_after_gcn,
     get_valid_mask_for_frame,
 )
-from src.hitfinders.gpu import GPUHitfinder
-from src.data.dataset import _crop_within_margin
 from src.utils.config import load_config
 
 # Path to the pyFAI GPU hitfinder script consumed by GPUHitfinder

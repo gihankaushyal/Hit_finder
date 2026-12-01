@@ -1,6 +1,5 @@
 """Tests for src/models/ssl.py — MAE ViT-S/16, masking pipelines, loss."""
 
-import numpy as np
 import pytest
 import torch
 
@@ -198,7 +197,7 @@ class TestMAEViT:
             model(torch.randn(1, 1, 224, 224), masking="bogus")
 
 
-from src.models.ssl import ViTClassifier, build_ssl_classifier  # noqa: E402
+from src.models.ssl import build_ssl_classifier  # noqa: E402
 
 
 class TestSSLClassifier:

@@ -5,7 +5,6 @@ Uses a synthetic CXI fixture (h5py) — no real detector data required.
 
 from __future__ import annotations
 
-import tempfile
 from pathlib import Path
 
 import h5py
@@ -14,8 +13,8 @@ import pytest
 import torch
 
 from src.data.dataset import (
-    AsymmetricCXIDataset,
     HARD_NEG_MARGIN_DEFAULT,
+    AsymmetricCXIDataset,
     _crop_bounds,
     _crop_contains_centroid,
     _crop_within_margin,

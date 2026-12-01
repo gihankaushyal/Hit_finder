@@ -34,7 +34,6 @@ import numpy as np
 
 sys.path.insert(0, str(Path(__file__).parent.parent))
 
-from reborn.detector import PADAssembler
 
 from src.preprocessing.geometry import (
     extract_panels_from_canvas,

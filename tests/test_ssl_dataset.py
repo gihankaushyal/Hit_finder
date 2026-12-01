@@ -7,8 +7,8 @@ import numpy as np
 import pytest
 import torch
 
-from src.data.dataset import SSLPretrainCXIDataset
 from src.data.dataloader import _ssl_flatten_collate, ssl_crop_loader
+from src.data.dataset import SSLPretrainCXIDataset
 from src.hitfinders import MockHitfinder
 
 H, W = 512, 512

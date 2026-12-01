@@ -14,9 +14,8 @@ All tuning knobs are overridable via environment variables set before import.
 from __future__ import annotations
 
 import os
-from typing import Any
-
 import warnings
+from typing import Any
 
 import numpy as np
 
@@ -174,9 +173,9 @@ def _rebuild(frame_shape: tuple[int, int]) -> None:
 
     import pyFAI
     import pyFAI.detectors
+    import pyopencl
     from pyFAI import units
     from pyFAI.opencl.peak_finder import OCL_PeakFinder
-    import pyopencl
 
     nrows, ncols = frame_shape
     poni1 = _poni1 if _poni1 is not None else (nrows / 2.0) * _pixel_size

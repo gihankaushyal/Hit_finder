@@ -311,8 +311,8 @@ def test_gpu_pf8_set_geometry_none_values_are_noop():
 
 def test_gpu_pf8_find_peaks_returns_correct_shape():
     """find_peaks returns (N, 2) float32 when OCL_PeakFinder is mocked."""
-    import sys
     import importlib
+    import sys
     import unittest.mock as mock
 
     fake_res = {"pos0": np.array([100.0, 200.0]), "pos1": np.array([150.0, 250.0])}
@@ -355,8 +355,8 @@ def test_gpu_pf8_find_peaks_returns_correct_shape():
 
 def test_gpu_pf8_find_peaks_empty_returns_zero_shape():
     """find_peaks returns (0, 2) float32 when OCL_PeakFinder finds no peaks."""
-    import sys
     import importlib
+    import sys
     import unittest.mock as mock
 
     fake_res = {"pos0": np.array([]), "pos1": np.array([])}

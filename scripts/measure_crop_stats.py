@@ -31,12 +31,14 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from src.data.dataset import (  # noqa: E402
     CROP_SIZE,
-    HARD_NEG_MARGIN_DEFAULT as HARD_NEG_MARGIN,
     POSITIVE_JITTER_EDGE_PAD,
     _crop_bounds,
     _load_gcn_frame,
     _path_a_crop,
     _sample_clear_crop,
+)
+from src.data.dataset import (
+    HARD_NEG_MARGIN_DEFAULT as HARD_NEG_MARGIN,
 )
 from src.evaluation.benchmark import (  # noqa: E402
     SPLIT_TRAIN,

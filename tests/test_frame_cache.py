@@ -415,7 +415,6 @@ def test_asymmetric_dataset_getitem_equivalent_with_cache(
 
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
     from scripts.build_frame_cache import build_one_cxi
-
     from src.data.dataset import AsymmetricCXIDataset
 
     root = tmp_path / "cache"
@@ -451,8 +450,11 @@ class TestLodoWiring:
     def test_verify_cache_or_raise_passes_on_matching_manifest(
         self, tmp_path: Path
     ) -> None:
-        from src.data.frame_cache import FrameCache, write_manifest
-        from src.data.frame_cache import verify_cache_or_raise
+        from src.data.frame_cache import (
+            FrameCache,
+            verify_cache_or_raise,
+            write_manifest,
+        )
 
         root = tmp_path / "nfs"
         root.mkdir()
@@ -460,8 +462,12 @@ class TestLodoWiring:
         verify_cache_or_raise(FrameCache([root]), CFG)
 
     def test_verify_cache_or_raise_rejects_stale_manifest(self, tmp_path: Path) -> None:
-        from src.data.frame_cache import CacheStaleError, FrameCache, write_manifest
-        from src.data.frame_cache import verify_cache_or_raise
+        from src.data.frame_cache import (
+            CacheStaleError,
+            FrameCache,
+            verify_cache_or_raise,
+            write_manifest,
+        )
 
         root = tmp_path / "nfs"
         root.mkdir()
@@ -474,8 +480,11 @@ class TestLodoWiring:
     def test_verify_cache_or_raise_rejects_root_without_manifest(
         self, tmp_path: Path
     ) -> None:
-        from src.data.frame_cache import CacheStaleError, FrameCache
-        from src.data.frame_cache import verify_cache_or_raise
+        from src.data.frame_cache import (
+            CacheStaleError,
+            FrameCache,
+            verify_cache_or_raise,
+        )
 
         empty = tmp_path / "never_built"
         empty.mkdir()
@@ -486,8 +495,11 @@ class TestLodoWiring:
         self, tmp_path: Path
     ) -> None:
         """A partially staged NVMe tier is normal: it may hold no manifest yet."""
-        from src.data.frame_cache import FrameCache, write_manifest
-        from src.data.frame_cache import verify_cache_or_raise
+        from src.data.frame_cache import (
+            FrameCache,
+            verify_cache_or_raise,
+            write_manifest,
+        )
 
         nvme = tmp_path / "nvme"
         nvme.mkdir()

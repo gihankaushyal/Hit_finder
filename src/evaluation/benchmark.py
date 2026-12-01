@@ -6,7 +6,7 @@ import json
 import os
 import warnings
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, Callable
+from typing import TYPE_CHECKING, Any
 
 import numpy as np
 import torch
@@ -14,8 +14,8 @@ from torch.utils.data import DataLoader
 
 from src.evaluation.metrics import (
     RECALL_FPR_TARGETS,
-    average_precision,
     auc_roc,
+    average_precision,
     f1_at_optimal_threshold,
     recall_at_fprs,
 )
