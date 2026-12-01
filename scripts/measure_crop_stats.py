@@ -72,6 +72,7 @@ _VALID, _INFRAME, _ROW, _COL = range(4)
 
 POSITIVE_MODES = {
     "centred": (None, False),
+    "centred+within_frame": (None, True),
     "uniform": (POSITIVE_JITTER_EDGE_PAD, False),
     "uniform+within_frame": (POSITIVE_JITTER_EDGE_PAD, True),
 }
@@ -166,6 +167,43 @@ def eval_tile_stats(
     return rows
 
 
+def inframe_centring_shift(centroids: np.ndarray, shape: tuple[int, int]) -> np.ndarray:
+    """Per-peak distance (px, larger of the two axes) that crop_within_frame moves a centred window.
+
+    `centroids` are [x, y] in the un-padded frame of `shape`. A peak closer than CROP // 2 px
+    to the real frame edge cannot be centred inside the frame, so `_path_a_crop` clips the
+    window and the peak ends up off-centre by this amount.
+    """
+    pad = PAD_BORDER_DEFAULT
+    top_min, top_max, left_min, left_max = _crop_bounds(
+        shape[0] + 2 * pad, shape[1] + 2 * pad, CROP, True
+    )
+    shifted = np.round(centroids + pad)
+    left = shifted[:, 0] - CROP // 2
+    top = shifted[:, 1] - CROP // 2
+    dx = np.abs(np.clip(left, left_min, left_max) - left)
+    dy = np.abs(np.clip(top, top_min, top_max) - top)
+    return np.maximum(dx, dy)
+
+
+def summarise_shift(per_frame: list[np.ndarray]) -> dict:
+    """Share of positives off-centre and their mean shift, every frame weighted equally.
+
+    The dataset draws one peak per crop uniformly within a frame, so a peak of a frame with
+    n peaks counts 1/n.
+    """
+    per_frame = [s for s in per_frame if s.size]
+    if not per_frame:
+        return {"n_frames": 0}
+    values = np.concatenate(per_frame)
+    weights = np.concatenate([np.full(s.size, 1.0 / s.size) for s in per_frame])
+    return {
+        "n_frames": len(per_frame),
+        "p_shifted": float(np.average((values > 0).astype(float), weights=weights)),
+        "shift_mean_px": float(np.average(values, weights=weights)),
+    }
+
+
 def summarise(rows: list[tuple[float, float, int]], positive: bool) -> dict:
     """Aggregate (valid_frac, pad_frac, n_peaks) rows into means and a peaks histogram."""
     if not rows:
@@ -231,6 +269,7 @@ def main() -> None:
         acc: dict[str, list] = {}
         failed: dict[str, int] = {}
         eval_rows: list = []
+        shift_rows: list = []
         n_used = 0
         for k in pick:
             path, idx = frames[int(k)]
@@ -246,6 +285,7 @@ def main() -> None:
                 acc.setdefault(mode, []).extend(d["rows"])
                 failed[mode] = failed.get(mode, 0) + d.get("failed", 0)
             eval_rows.extend(eval_tile_stats(valid_mask, centroids))
+            shift_rows.append(inframe_centring_shift(centroids, valid_mask.shape))
         report[desc] = {"frames_used": n_used}
         for mode in list(POSITIVE_MODES) + list(NEGATIVE_MODES):
             report[desc][mode] = summarise(acc.get(mode, []), mode in POSITIVE_MODES)
@@ -256,6 +296,7 @@ def main() -> None:
                     failed.get(mode, 0) / tried if tried else 0.0
                 )
         report[desc]["eval_tiles_with_peak"] = summarise(eval_rows, True)
+        report[desc]["inframe_centring"] = summarise_shift(shift_rows)
         print(f"{desc}: {n_used} frames")
         for mode, s in report[desc].items():
             if isinstance(s, dict) and s.get("n"):
@@ -269,6 +310,12 @@ def main() -> None:
                         else ""
                     )
                 )
+        sc = report[desc]["inframe_centring"]
+        if sc.get("n_frames"):
+            print(
+                f"  inframe_centring         P(shifted)={sc['p_shifted']:.2f} "
+                f"mean shift={sc['shift_mean_px']:.1f} px"
+            )
     if args.out:
         Path(args.out).parent.mkdir(parents=True, exist_ok=True)
         Path(args.out).write_text(json.dumps(report, indent=2))

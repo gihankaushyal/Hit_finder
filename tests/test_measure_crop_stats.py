@@ -43,3 +43,30 @@ def test_peaks_per_crop_counts_neighbours_and_eval_tiles_only_count_peak_tiles()
     s = mcs.summarise(tiles, positive=True)
     assert s["n"] == len(tiles) and set(s["peaks_hist"]) == {"1", "2", "3-4", "5+"}
     assert mcs.summarise([], positive=True) == {"n": 0}
+
+
+def test_inframe_centring_shift_matches_the_clip():
+    valid, peaks = _frame()  # 600x600 frame, 112 px pad band, 224 px crop
+    shift = mcs.inframe_centring_shift(peaks, valid.shape)
+    # (5,5) cannot be centred inside the frame: window clipped by 107 px;
+    # (590,590) by 102 px; the two central peaks are centred.
+    assert shift.tolist() == [107.0, 0.0, 0.0, 102.0]
+
+
+def test_summarise_shift_weights_each_frame_equally():
+    import pytest
+
+    s = mcs.summarise_shift([np.array([0.0, 0.0, 0.0, 100.0]), np.array([50.0])])
+    # frame 1: four peaks at weight 0.25; frame 2: one peak at weight 1
+    assert s["n_frames"] == 2
+    assert s["p_shifted"] == pytest.approx((0.25 + 1.0) / 2)
+    assert s["shift_mean_px"] == pytest.approx((0.25 * 100.0 + 50.0) / 2)
+    assert mcs.summarise_shift([]) == {"n_frames": 0}
+
+
+def test_centred_within_frame_mode_keeps_its_peak_and_stays_off_the_pad():
+    valid, peaks = _frame()
+    out = mcs.frame_crop_stats(valid, peaks, np.random.default_rng(0), draws=100)
+    rows = out["centred+within_frame"]["rows"]
+    assert rows and all(r[2] >= 1 for r in rows)
+    assert all(r[1] == 0.0 for r in rows)
