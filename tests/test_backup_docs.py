@@ -1,6 +1,7 @@
 """backup-docs.sh copies the local-only docs into a git repo outside the checkout."""
 
 import os
+import re
 import shutil
 import signal
 import subprocess
@@ -127,7 +128,7 @@ def test_the_commit_hook_calls_the_backup_and_cannot_be_blocked_by_it():
     hook = (SCRIPT.parent / "on-git-commit.sh").read_text()
     calls = [line for line in hook.splitlines() if "backup-docs.sh" in line]
     assert len(calls) == 1
-    assert calls[0].startswith("timeout 30 ")
+    assert re.search(r"timeout 30 bash \S*backup-docs\.sh", calls[0])
     assert "2>>" in calls[0] and "doc-backup.log" in calls[0]
     assert calls[0].rstrip().endswith("|| true")
 
