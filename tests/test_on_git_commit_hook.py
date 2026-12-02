@@ -414,3 +414,31 @@ def test_graphify_runs_for_a_main_checkout_commit_only(main_repo, tmp_path):
     out = _commit_stdout(wt, "feat: in the worktree")
     _run_with_stub(repo, home, bash_payload('git commit -m "x"', out), bindir)
     assert not calls.exists()
+
+
+def test_a_commit_from_another_clone_writes_no_note_but_still_backs_up(main_repo):
+    repo, home = main_repo
+    plain = _archive_for(repo, home, "project_phase_status.md")
+    before = plain.read_text()
+    other = repo.parent / "other-clone"
+    subprocess.run(["git", "init", "-q", str(other)], check=True)
+    (other / "a.txt").write_text("a\n")
+    _git(other, "checkout", "-q", "-b", "scratch-topic")
+    _git(other, "add", "a.txt")
+    out = _commit_stdout(other, "feat: made in an unrelated clone")
+    run_hook(repo, home, bash_payload(f'cd {other} && git commit -m "x"', out))
+    assert plain.read_text() == before  # nothing true to record: no "unknown" note
+    assert backup_commits(repo, home) == 1
+
+
+def test_a_bracket_inside_a_subject_cannot_override_the_parsed_commit(main_repo):
+    repo, home = main_repo
+    _archive_for(repo, home, "project_phase5_ssl_progress.md")
+    wt = _worktree(repo, "phase-05-feat")
+    out = _commit_stdout(wt, "feat: see [evil 7654321] for details")
+    assert out.startswith("[phase-05-feat ")
+    run_hook(repo, home, bash_payload('git commit -m "x"', out))
+    note = _phase5_note(repo, home)
+    assert "(branch: `phase-05-feat`)" in note
+    assert "(branch: `evil" not in note
+    assert "feat: see [evil 7654321] for details" in note

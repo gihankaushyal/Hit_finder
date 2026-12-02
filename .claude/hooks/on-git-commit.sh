@@ -46,8 +46,9 @@ LINE=$(grep -E '^\[[^]]+ [0-9a-f]{7,}\]' <<<"$OUTPUT" | tail -1 || true)
 # The line names the commit that was made: "[branch hash] subject", "[main (root-commit)
 # hash]", "[detached HEAD hash]". Worktrees share one object database, so the commit can be
 # read from the main checkout whichever worktree it was made in.
-COMMIT_HASH=$(sed -E 's/^\[.* ([0-9a-f]{7,})\].*/\1/' <<<"$LINE")
-COMMIT_BRANCH=$(sed -E 's/^\[(.*) [0-9a-f]{7,}\].*/\1/; s/ \(root-commit\)$//; s/^detached HEAD$/detached/' <<<"$LINE")
+# `[^]]` stops both patterns at the first "]", so a bracket in the subject cannot override them.
+COMMIT_HASH=$(sed -E 's/^\[[^]]+ ([0-9a-f]{7,})\].*/\1/' <<<"$LINE")
+COMMIT_BRANCH=$(sed -E 's/^\[([^]]+) [0-9a-f]{7,}\].*/\1/; s/ \(root-commit\)$//; s/^detached HEAD$/detached/' <<<"$LINE")
 
 REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 # Memory lives under the main checkout's project id, also when this runs from a worktree.
@@ -79,14 +80,13 @@ fi
 # ASCII only (this also drops Unicode line separators such as U+2028 and U+0085 and cannot
 # split a multi-byte character), drop backticks, cap the length, and write a code span.
 clean() { printf '%s' "$1" | LC_ALL=C tr -cd '\040-\176' | tr -d '`' | cut -c1-100; }
+# A commit that is not in the main object database (another clone, a submodule) has nothing
+# true to record here: the backup above has run, so stop without writing a note.
+[ -n "$THIS_COMMIT" ] || exit 0
+
 # The commit named on the success line, not whatever HEAD is in the main checkout.
-if [ -n "$THIS_COMMIT" ]; then
-  COMMIT=$(clean "$(git -C "$GIT_MAIN" log --oneline -1 "$THIS_COMMIT" 2>/dev/null || echo "unknown")")
-  DIFF_STAT=$(clean "$(git -C "$GIT_MAIN" show --stat --format= --first-parent "$THIS_COMMIT" 2>/dev/null | tail -1 | sed 's/^ *//' || echo "")")
-else
-  COMMIT="unknown"
-  DIFF_STAT=""
-fi
+COMMIT=$(clean "$(git -C "$GIT_MAIN" log --oneline -1 "$THIS_COMMIT" 2>/dev/null || echo "unknown")")
+DIFF_STAT=$(clean "$(git -C "$GIT_MAIN" show --stat --format= --first-parent "$THIS_COMMIT" 2>/dev/null | tail -1 | sed 's/^ *//' || echo "")")
 BRANCH=$(clean "$COMMIT_BRANCH")
 BRANCH="${BRANCH:-detached}"
 
