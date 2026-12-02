@@ -34,8 +34,31 @@ Unsure → full.
 2. **Design.** Invoke `superpowers:brainstorming`. Ask with AskUserQuestion until the
    requirements are clear (≥95%). The spec goes to `docs/superpowers/specs/` (local,
    never committed). **Gate:** the user approves the design.
+   Two rules the plugin does not carry:
+   - If the session or repo holds an audit, review or findings list on the topic, build a
+     table first that maps each finding to "in scope", "out of scope" or "deferred",
+     and show it before the first design section.
+   - Never put a yes/no question and an either/or question in one message: the answer
+     "yes" is then ambiguous. Use AskUserQuestion, one question per decision.
 3. **Plan.** Invoke `superpowers:writing-plans`. The plan goes to
    `docs/superpowers/plans/`. **Gate:** the user approves the plan.
+   Plans in this repo follow these rules (the executor runs the plan long after it was
+   written, in a worktree, on a branch that has moved):
+   - Run every command once, in the place the plan will run it (the worktree or a
+     fresh clone, not the main checkout) and paste the real output as "Expected". A
+     value that could not be run is marked "unverified". Scripted edits are tried on a
+     scratch copy first.
+   - List the gitignored files each command needs (`.secrets/`, `_pf8_wrap.so`,
+     `docs/progress_notes.md`); they do not exist in a worktree.
+   - One command per Bash call, so one blocked step cannot hold back the next. No
+     `bash -c "$VAR"` and no `eval`.
+   - A path-ignored check tests a path inside the pattern (`.ruff_cache/x`), not the
+     directory name, which does not match before the directory exists.
+   - The header names the commit the quoted counts and file lists were checked against,
+     and says: compare with a fresh baseline taken at execution, not with the quoted
+     numbers; if they differ and the cause is clear, carry on and say so.
+   - A step that needs a user-only skill (`/code-review`, `/docs-refresh`) is written
+     "USER runs /…" and ends the executor's step.
 4. **Worktree.** From the main checkout, without switching its branch:
    ```bash
    cd "$MAIN" && git worktree add "../Hit_finder-wt/$PHASE-<name>" -b "$PHASE-<name>" "$PHASE"

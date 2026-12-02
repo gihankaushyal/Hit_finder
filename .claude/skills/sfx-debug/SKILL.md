@@ -24,6 +24,12 @@ is specific to this repo.
 Say which kind it is. One problem can be two kinds; start with the first that applies.
 
 **SLURM failure**
+To find candidates, do not filter with `sacct --state=...`: here it prints only the
+header. List the jobs and filter the State column:
+```bash
+sacct -X -u "$USER" -S <date> -E now --format=JobID,JobName%45,State,ExitCode,End -P | awk -F'|' 'NR==1 || $3 ~ /^(FAILED|TIMEOUT|OUT_OF_MEMORY|NODE_FAIL)/' | tail -15
+```
+Then, for the chosen job:
 ```bash
 sacct -j <jobid> --format=JobID,JobName%40,State,ExitCode,Elapsed,Start,End,NodeList -P
 ls -1t "$MAIN"/logs/*<jobid>* 2>/dev/null || ls -1t "$MAIN"/logs/*.err | head
@@ -32,7 +38,15 @@ Give the confirmed log paths to the `slurm-log-analyzer` agent. Check the restar
 count and the markers in the run folder: `override_applied.json` (a requeued job must
 not repeat `--override-training`) and `wandb_id.txt`. Find out which commit the job
 read: jobs read the live main checkout, so compare the job's start time with
-`git -C "$MAIN" reflog --date=iso | head`.
+`git -C "$MAIN" reflog --date=iso | head`. Two cheap checks before any theory:
+- *Script snapshot against live modules.* The batch script is copied when the job is
+  submitted, but `python -m src...` reads the checkout when the job starts. An argparse
+  or import error that matches old code means the checkout moved (or was on an older
+  branch) between submit and start.
+- *Where the traceback starts.* If the imports before the failing line succeeded, the
+  environment is not the cause. If the first import already fails (for example
+  `No module named 'numpy'`), the job ran with the wrong Python: look at the
+  activation lines in the script and at how it was submitted.
 
 **Test or CI failure**
 ```bash

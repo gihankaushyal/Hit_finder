@@ -45,9 +45,17 @@ Question: is this branch ready for a PR into `$PHASE`?
    `python` on `PATH` through `--python-executable`. "not installed" means the tool was
    not found, never that it found problems. If `src/preprocessing/` changed, read
    `.claude/skills/pipeline-check/SKILL.md` and run its commands.
+   Run ruff and mypy in the checkout under review and write that folder next to their
+   counts in the report. Import-order findings (`I001`) depend on which folders exist:
+   the main checkout, with its gitignored `wandb/`, `checkpoints/` and untracked
+   folders, can show a few more than a worktree or CI. Compare a count with an earlier
+   one only when both were measured in the same kind of tree.
 4. **Review panel.** Run the agents the tier lists, in parallel. Give each the checkout
    path, the range `<merge-base>..<HEAD>` and the tier. Low tier: review inline against
-   `invariants.md`.
+   `invariants.md`. If the permission classifier denies a launch, do not retry it and do
+   not start the same reviewer another way: say which reviewer was denied and ask the
+   user to start it. When the same reviewer has to run on several diffs, start them one
+   after another.
 5. **Verify.** For each finding, read the cited lines yourself and confirm the claim;
    run the single test that would show it when one exists. A finding you cannot confirm
    goes under "Unverified, dropped" with the reason. Report confirmed findings only.
@@ -66,8 +74,17 @@ Question: is this branch ready for a PR into `$PHASE`?
 
 **Re-check after fixes.** Fixes are applied only with approval (**gate**) and committed.
 Then: rerun step 3; verify each fixed finding against `git diff <old-commit>..HEAD`;
-rerun the panel only if the fix diff touches a high-tier path beyond the lines of the
-findings. Write a new report for the new commit.
+rerun the panel if the fix diff touches a high-tier path beyond the lines of the
+findings, or if the fix is large:
+```bash
+comm -13 <(git diff --name-only "$PHASE"...<old-commit> | sort) <(git diff --name-only <old-commit>..HEAD | sort)
+git diff --numstat <old-commit>..HEAD | awk '{s+=$1+$2} END {print s+0}'
+```
+Large means the first command lists a file that was not in the reviewed diff, or the
+second prints more than 40. Rerun the tier's panel, or at least `sfx-security-reviewer`
+when a hook, `settings.json` or a shell script is involved. If the panel is not rerun,
+the new report says "fix not panel-reviewed" with the reason, so the PR reviewer knows
+to read it. Write a new report for the new commit.
 
 ## Mode: results
 

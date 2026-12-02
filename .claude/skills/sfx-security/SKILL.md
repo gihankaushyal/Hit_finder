@@ -58,9 +58,11 @@ Removing it from a file does not un-leak it.
 Run the built-in security review (`security-review` skill if it is available to you,
 otherwise ask the user to type `/security-review`), and the `sfx-security-reviewer`
 agent with the checkout path and the range
-`$(git merge-base "$PHASE" HEAD)..$(git rev-parse HEAD)`. In `full` mode with nothing
-to diff, give the agent the stage, cleanup and submit scripts under `scripts/` and the
-hook files under `.claude/hooks/` as the scope instead.
+`$(git merge-base "$PHASE" HEAD)..$(git rev-parse HEAD)`. The built-in review diffs
+against `main` by default, which on a phase branch pulls in every phase commit: tell it
+to review only that same range and to ignore its default `main...HEAD` diff. In `full`
+mode with nothing to diff, give the agent the stage, cleanup and submit scripts under
+`scripts/` and the hook files under `.claude/hooks/` as the scope instead.
 
 ## 3. Claude setup audit (`full` only)
 
