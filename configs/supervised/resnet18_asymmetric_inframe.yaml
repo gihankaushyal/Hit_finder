@@ -1,5 +1,6 @@
 # Stage 2 in-frame-only (centred positives, crops kept inside the frame) variant of resnet18_asymmetric_jitter.yaml: identical except the crop switches
-# and wandb.run_suffix (see docs/superpowers/specs/2026-11-25-stage2-jitter-vs-inframe-design.md). Used with
+# and wandb.run_suffix. Stage 2 of the positive-jitter experiment: it separates the two things the
+# jitter arm changed at once (positives shifted off-centre; crops kept inside the frame). Used with
 #   TRAIN_CONFIG=configs/supervised/resnet18_asymmetric_inframe.yaml TRAIN_SEED=<seed> sbatch scripts/submit_asymmetric_lodo_fold.sh <fold> resnet18-asymmetric-v2
 model:
   backbone: resnet18

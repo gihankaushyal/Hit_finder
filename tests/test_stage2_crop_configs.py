@@ -1,5 +1,6 @@
 """Stage 2 crop-arm configs: each differs from its full-jitter parent only in the two crop
-switches and the run suffix (docs/superpowers/specs/2026-11-25-stage2-jitter-vs-inframe-design.md).
+switches and the run suffix. Stage 2 separates the two things the jitter arm changed at once
+(positives shifted off-centre; crops kept inside the frame).
 """
 
 from pathlib import Path
@@ -120,3 +121,24 @@ def test_vit_arm_takes_only_a_suffix_that_names_it(config, right):
         else:
             with pytest.raises(ValueError, match="must end in"):
                 check_crop_options(cfg)
+
+
+def test_arm_suffix_alphabet_matches_the_vit_cli_alphabet():
+    """lodo._ARM_SUFFIX_FORM and train_ssl_finetune.RUN_SUFFIX_RE are two regexes for one rule.
+
+    They must agree on which characters a suffix word may hold, or a suffix the ViT CLI accepts
+    would be refused later by the guard (or the reverse) for a reason nobody can see.
+    """
+    import string
+
+    from src.training.lodo import _ARM_SUFFIX_FORM
+    from src.training.train_ssl_finetune import RUN_SUFFIX_RE
+
+    for c in string.printable.replace("\n", "") + "é\n":
+        cli = RUN_SUFFIX_RE.fullmatch(f"a{c}b") is not None
+        guard = _ARM_SUFFIX_FORM.fullmatch(f"-a{c}b") is not None
+        assert cli == guard, f"alphabets disagree on {c!r}: cli={cli} guard={guard}"
+    # the guard is deliberately stricter about structure: no empty words
+    for odd in ("a--b", "a-"):
+        assert RUN_SUFFIX_RE.fullmatch(odd) is not None  # the CLI lets these through
+        assert _ARM_SUFFIX_FORM.fullmatch(f"-{odd}") is None  # the guard does not

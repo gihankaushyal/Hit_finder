@@ -958,6 +958,13 @@ def test_crop_options_run_suffix_must_name_the_arm() -> None:
             for suffix in (f"-{other}", f"-careful-{other}"):
                 with pytest.raises(ValueError, match="must end in"):
                     check(jitter, within, suffix, "x")
+        for other in set(arms.values()) - {token}:
+            # right word last, but a second arm word before it: names two arms
+            for suffix in (f"-{other}-{token}", f"-careful-{other}-{token}"):
+                with pytest.raises(ValueError, match="names more than one crop arm"):
+                    check(jitter, within, suffix, "x")
+        check(jitter, within, f"-pt100-{token}", "x")  # recipe words first stay fine
+        check(jitter, within, f"-careful-ep-{token}", "x")
         for suffix in (
             "-careful",  # the recipe baseline's suffix
             f"-{token}-pt100",  # the arm word must come last
@@ -995,6 +1002,10 @@ def test_default_crop_options_must_not_carry_an_arm_word() -> None:
             f"-{word.capitalize()}",  # case and whitespace must not slip past the check
             f"-{word.upper()}",
             f"-{word}\n",
+            f"-{word}-ep",  # an arm word anywhere in the suffix, not only last
+            f"-{word}-v2",
+            f"-{word}-seed2",
+            f"-careful-{word}-pt100",
         ):
             with pytest.raises(ValueError, match=f"names the '{word}' crop arm"):
                 check("none", False, suffix, "x")
@@ -1004,7 +1015,9 @@ def test_default_crop_options_must_not_carry_an_arm_word() -> None:
         "-lpft",
         "-pt100",
         "-careful-ep",
-        "-jitter-randinit",
+        "-randinit",
+        "-lpft-careful",
+        "-v2",
     ):
         check("none", False, suffix, "x")  # no crop option: the caller's own suffix
 

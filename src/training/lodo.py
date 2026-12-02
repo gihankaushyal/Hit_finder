@@ -257,20 +257,23 @@ def require_run_suffix_for_crop_options(
 
     Non-default crop options need a suffix (else the run lands in the baseline directory) of the
     form `-word[-word...]` whose last word names the arm: jitter, jitteronly or inframe (a recipe
-    prefix such as `careful-` may come before it). Default crop options must not carry one of
-    those arm words, or the run would write into that arm's directory.
+    prefix such as `careful-` may come before it), and which holds no other arm word. Default
+    crop options must not carry any arm word, or the run would look like one of the arms.
     """
     crop_within_frame = bool(crop_within_frame)
     run_suffix = run_suffix or ""  # an empty YAML key (`run_suffix:`) loads as None
-    last_word = run_suffix.lstrip("-").split("-")[-1]
+    words = run_suffix.lstrip("-").split("-")
+    last_word = words[-1]
+    # case-folded and stripped: a stray newline or capital must not slip past the check
+    arm_words = [
+        w.strip().lower() for w in words if w.strip().lower() in _RESERVED_ARM_WORDS
+    ]
     if positive_jitter == POSITIVE_JITTER_NONE and not crop_within_frame:
-        # case-folded and stripped: a stray newline or capital must not slip past the check
-        arm_word = last_word.strip().lower()
-        if arm_word in _RESERVED_ARM_WORDS:
+        if arm_words:
             raise ValueError(
                 f"default crop options (positive_jitter='none', crop_within_frame=False) but "
-                f"wandb.run_suffix {run_suffix!r} names the '{arm_word}' crop arm; the run "
-                "would write into that arm's directory."
+                f"wandb.run_suffix {run_suffix!r} names the '{arm_words[0]}' crop arm; a "
+                "baseline-crop run must not carry an arm word anywhere in its suffix."
             )
         return
     if not run_suffix:
@@ -299,6 +302,11 @@ def require_run_suffix_for_crop_options(
             f"the '{token}' arm, but wandb.run_suffix is {run_suffix!r}: its last dash-separated "
             f"word must end in '{token}' (e.g. -{token} or -careful-{token}) so the run cannot "
             "land in another arm's directory."
+        )
+    if len(arm_words) > 1:
+        raise ValueError(
+            f"wandb.run_suffix {run_suffix!r} names more than one crop arm ({arm_words}); an "
+            f"arm run carries exactly one arm word, '{token}', and it comes last."
         )
 
 
