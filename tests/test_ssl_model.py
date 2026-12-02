@@ -411,6 +411,62 @@ class TestFineTuneCliGuards:
             train_ssl_finetune.main()
         assert e.value.code == 2
 
+    @staticmethod
+    def _main(monkeypatch, config, *extra):
+        import sys
+
+        from src.training import train_ssl_finetune
+
+        argv = [
+            "x", "--config", config, "--fold", "4",
+            "--run-name-prefix", "vits16-mae-v2",
+            "--pretrain-checkpoint", "x.pt", *extra,
+        ]  # fmt: skip
+        monkeypatch.setattr(sys, "argv", argv)
+        train_ssl_finetune.main()
+
+    @pytest.mark.parametrize(
+        "config,suffix",
+        [
+            ("configs/ssl/mae_finetune_inframe.yaml", "jitter"),
+            ("configs/ssl/mae_finetune_inframe.yaml", "careful-jitter"),
+            ("configs/ssl/mae_finetune_jitteronly.yaml", "inframe"),
+            ("configs/ssl/mae_finetune_jitter.yaml", "careful"),
+            ("configs/ssl/mae_finetune_careful_jitteronly.yaml", "careful-jitter"),
+            ("configs/ssl/mae_finetune.yaml", "jitter"),  # default crop, reserved word
+        ],
+    )
+    def test_run_suffix_naming_another_arm_is_rejected(
+        self, monkeypatch, capsys, config, suffix
+    ):
+        with pytest.raises(SystemExit) as e:
+            self._main(monkeypatch, config, "--run-suffix", suffix)
+        assert e.value.code == 2
+        # exit code 2 alone would also come from the other argument checks: name the guard
+        err = capsys.readouterr().err
+        assert "crop arm" in err or "must end in" in err
+
+    @pytest.mark.parametrize(
+        "flag", [["--run-suffix", "inframe"], ["--run-suffix=-inframe"]]
+    )
+    def test_typed_suffix_reaches_the_crop_check_with_its_dash(self, monkeypatch, flag):
+        """The suffix is applied to the config before check_crop_options sees it."""
+        from src.training import train_ssl_finetune
+
+        seen = []
+
+        class _Stop(Exception):
+            pass
+
+        def spy(cfg):
+            seen.append(cfg["wandb"]["run_suffix"])
+            raise _Stop
+
+        monkeypatch.setattr(train_ssl_finetune, "check_crop_options", spy)
+        with pytest.raises(_Stop):
+            self._main(monkeypatch, "configs/ssl/mae_finetune_inframe.yaml", *flag)
+        assert seen == ["-inframe"]
+
     def test_default_v2_config_has_no_recipe_keys(self):
         from src.training.train_ssl_finetune import non_default_recipe_keys
         from src.utils.config import load_config
