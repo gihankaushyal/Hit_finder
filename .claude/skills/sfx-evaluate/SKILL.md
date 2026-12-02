@@ -78,10 +78,10 @@ rerun the panel if the fix diff touches a high-tier path beyond the lines of the
 findings, or if the fix is large:
 ```bash
 comm -13 <(git diff --name-only "$PHASE"...<old-commit> | sort) <(git diff --name-only <old-commit>..HEAD | sort)
-git diff --numstat <old-commit>..HEAD | awk '{s+=$1+$2} END {print s+0}'
+git diff --shortstat <old-commit>..HEAD
 ```
 Large means the first command lists a file that was not in the reviewed diff, or the
-second prints more than 40. Rerun the tier's panel, or at least `sfx-security-reviewer`
+second reports more than 40 insertions plus deletions. Rerun the tier's panel, or at least `sfx-security-reviewer`
 when a hook, `settings.json` or a shell script is involved. If the panel is not rerun,
 the new report says "fix not panel-reviewed" with the reason, so the PR reviewer knows
 to read it. Write a new report for the new commit.

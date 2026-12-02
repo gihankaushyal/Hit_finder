@@ -25,9 +25,9 @@ Say which kind it is. One problem can be two kinds; start with the first that ap
 
 **SLURM failure**
 To find candidates, do not filter with `sacct --state=...`: here it prints only the
-header. List the jobs and filter the State column:
+header. List the jobs and keep the rows whose State is a failure:
 ```bash
-sacct -X -u "$USER" -S <date> -E now --format=JobID,JobName%45,State,ExitCode,End -P | awk -F'|' 'NR==1 || $3 ~ /^(FAILED|TIMEOUT|OUT_OF_MEMORY|NODE_FAIL)/' | tail -15
+sacct -X -u "$USER" -S <date> -E now --format=JobID,JobName%45,State,ExitCode,End -P | grep -E '^JobID|\|(FAILED|TIMEOUT|OUT_OF_MEMORY|NODE_FAIL)\|' | tail -15
 ```
 Then, for the chosen job:
 ```bash
