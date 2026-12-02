@@ -22,20 +22,20 @@ case "$CMD" in
   *) exit 0 ;;
 esac
 
-# Only act when commit succeeded (output starts with "[branchname hash]")
+# Only act when a commit succeeded: git prints a "[branch hash] subject" line.
+# For the Bash tool the response is {stdout, stderr, interrupted, isImage}; "output"
+# is read as a fallback for older payloads. The line may follow other output
+# (`git status && git commit`), so every line is checked, not only the first.
 OUTPUT=$(python3 -c "
 import json, sys
 try:
-    d = json.loads(sys.argv[1])
-    print(d.get('tool_response', {}).get('output', ''))
+    r = json.loads(sys.argv[1]).get('tool_response', {})
+    print(r.get('stdout') or r.get('output') or '' if isinstance(r, dict) else '')
 except Exception:
     print('')
 " "$INPUT" 2>/dev/null || echo "")
 
-case "$OUTPUT" in
-  "["*) ;;
-  *) exit 0 ;;
-esac
+printf '%s\n' "$OUTPUT" | grep -Eq '^\[[^]]+ [0-9a-f]{7,}\]' || exit 0
 
 REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 # Memory lives under the main checkout's project id, also when this runs from a worktree.
