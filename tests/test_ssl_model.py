@@ -437,11 +437,14 @@ class TestFineTuneCliGuards:
         ],
     )
     def test_run_suffix_naming_another_arm_is_rejected(
-        self, monkeypatch, config, suffix
+        self, monkeypatch, capsys, config, suffix
     ):
         with pytest.raises(SystemExit) as e:
             self._main(monkeypatch, config, "--run-suffix", suffix)
         assert e.value.code == 2
+        # exit code 2 alone would also come from the other argument checks: name the guard
+        err = capsys.readouterr().err
+        assert "crop arm" in err or "must end in" in err
 
     @pytest.mark.parametrize(
         "flag", [["--run-suffix", "inframe"], ["--run-suffix=-inframe"]]

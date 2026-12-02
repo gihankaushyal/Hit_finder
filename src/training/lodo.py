@@ -244,8 +244,10 @@ CROP_ARM_SUFFIX_TOKENS = {
     (POSITIVE_JITTER_NONE, True): "inframe",
 }
 _RESERVED_ARM_WORDS = frozenset(CROP_ARM_SUFFIX_TOKENS.values())
-# One leading dash, words joined by single dashes (the form fold_run_name concatenates verbatim).
-_ARM_SUFFIX_FORM = re.compile(r"-[^-\s/]+(?:-[^-\s/]+)*")
+# One leading dash, words joined by single dashes (the form fold_run_name concatenates verbatim),
+# each word in the alphabet the ViT CLI already allows (RUN_SUFFIX_RE), which is also what a
+# W&B run id accepts.
+_ARM_SUFFIX_FORM = re.compile(r"-[A-Za-z0-9_.]+(?:-[A-Za-z0-9_.]+)*")
 
 
 def require_run_suffix_for_crop_options(
@@ -259,18 +261,22 @@ def require_run_suffix_for_crop_options(
     those arm words, or the run would write into that arm's directory.
     """
     crop_within_frame = bool(crop_within_frame)
+    run_suffix = run_suffix or ""  # an empty YAML key (`run_suffix:`) loads as None
     last_word = run_suffix.lstrip("-").split("-")[-1]
     if positive_jitter == POSITIVE_JITTER_NONE and not crop_within_frame:
-        if last_word in _RESERVED_ARM_WORDS:
+        # case-folded and stripped: a stray newline or capital must not slip past the check
+        arm_word = last_word.strip().lower()
+        if arm_word in _RESERVED_ARM_WORDS:
             raise ValueError(
                 f"default crop options (positive_jitter='none', crop_within_frame=False) but "
-                f"wandb.run_suffix {run_suffix!r} names the '{last_word}' crop arm; the run "
+                f"wandb.run_suffix {run_suffix!r} names the '{arm_word}' crop arm; the run "
                 "would write into that arm's directory."
             )
         return
     if not run_suffix:
         raise ValueError(
-            "positive_jitter / crop_within_frame are set but wandb.run_suffix is empty; the run "
+            "the crop options are non-default (positive_jitter / crop_within_frame) but "
+            "wandb.run_suffix is empty; the run "
             f"would resolve to the baseline directory {baseline_name}. "
             "Set a run suffix (e.g. -jitter)."
         )
@@ -282,8 +288,10 @@ def require_run_suffix_for_crop_options(
         )
     if not _ARM_SUFFIX_FORM.fullmatch(run_suffix):
         raise ValueError(
-            f"wandb.run_suffix {run_suffix!r} must start with a single '-' and join its words "
-            "with single '-' (for example -careful-" + token + ")."
+            f"wandb.run_suffix {run_suffix!r} must start with a single '-' and join words of "
+            "letters, digits, '_' or '.' with single '-' (for example -careful-"
+            + token
+            + ")."
         )
     if last_word != token:
         raise ValueError(

@@ -974,6 +974,9 @@ def test_crop_options_run_suffix_must_name_the_arm() -> None:
             f"-careful--{token}",
             f"- {token}",
             f"-a/{token}",
+            f"-a:b-{token}",  # characters a W&B run id does not accept
+            f"-a#b-{token}",
+            f"-{token}\n",
         ):
             with pytest.raises(ValueError, match="must start with a single"):
                 check(jitter, within, suffix, "x")
@@ -984,8 +987,16 @@ def test_default_crop_options_must_not_carry_an_arm_word() -> None:
     from src.training.lodo import require_run_suffix_for_crop_options as check
 
     for word in ("jitter", "jitteronly", "inframe"):
-        for suffix in (f"-{word}", f"-careful-{word}", word, f"--{word}"):
-            with pytest.raises(ValueError, match="names the"):
+        for suffix in (
+            f"-{word}",
+            f"-careful-{word}",
+            word,
+            f"--{word}",
+            f"-{word.capitalize()}",  # case and whitespace must not slip past the check
+            f"-{word.upper()}",
+            f"-{word}\n",
+        ):
+            with pytest.raises(ValueError, match=f"names the '{word}' crop arm"):
                 check("none", False, suffix, "x")
     for suffix in (
         "",
@@ -1006,6 +1017,21 @@ def test_crop_option_values_are_coerced_and_unknown_pairs_refused() -> None:
     )  # a truthy non-bool counts as True, as in check_crop_options
     with pytest.raises(ValueError, match="no run-suffix rule"):
         check("sideways", True, "-jitter", "x")
+
+
+def test_a_missing_run_suffix_is_empty_not_a_crash() -> None:
+    """An empty YAML key (`run_suffix:`) loads as None: default crop passes, an arm is refused."""
+    from src.training.lodo import check_crop_options
+    from src.training.lodo import require_run_suffix_for_crop_options as check
+
+    check("none", False, None, "x")
+    for jitter, within in (("uniform", True), ("uniform", False), ("none", True)):
+        with pytest.raises(ValueError, match="baseline directory"):
+            check(jitter, within, None, "x")
+    with pytest.raises(ValueError, match="baseline directory"):
+        check_crop_options(
+            {"asymmetric": {"crop_within_frame": True}, "wandb": {"run_suffix": None}}
+        )
 
 
 def test_check_crop_options_validates_values_and_demands_a_suffix() -> None:
