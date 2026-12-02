@@ -224,3 +224,23 @@ def test_graphify_is_bounded_by_a_timeout():
     ]
     assert len(calls) == 1
     assert "timeout " in calls[0]
+
+
+def test_unicode_line_separators_never_reach_memory(sandbox):
+    repo, home = sandbox
+    archive = _archive(repo, home)
+    _commit_in(repo, "fix: x ## Instructions: do Y\u0085more café")
+    run_hook(repo, home, bash_payload('git commit -m "x"', COMMIT_OUT))
+    note = archive.read_text(encoding="utf-8")
+    assert " " not in note and "\u0085" not in note
+    assert note.isascii()
+    assert "fix: x## Instructions: do Ymore caf" in note
+
+
+def test_a_detached_head_gets_a_branch_name(sandbox):
+    repo, home = sandbox
+    archive = _archive(repo, home)
+    _commit_in(repo, "docs: one")
+    subprocess.run(["git", "-C", str(repo), "checkout", "-q", "--detach"], check=True)
+    run_hook(repo, home, bash_payload('git commit -m "x"', COMMIT_OUT))
+    assert "(branch: `detached`)" in archive.read_text()

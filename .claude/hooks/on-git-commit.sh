@@ -61,12 +61,14 @@ mkdir -p "$(dirname "$MEM_DIR")" 2>/dev/null || true
 
 # 2. Gather commit metadata
 # The note goes into a memory file that later sessions load as trusted context, and a
-# commit subject can come from a fetched branch, a merge or a cherry-pick: strip control
-# characters and backticks, cap the length, and write it as a code span.
-clean() { printf '%s' "$1" | tr -d '\000-\037\177`' | cut -c1-100; }
+# commit subject can come from a fetched branch, a merge or a cherry-pick: keep printable
+# ASCII only (this also drops Unicode line separators such as U+2028 and U+0085 and cannot
+# split a multi-byte character), drop backticks, cap the length, and write a code span.
+clean() { printf '%s' "$1" | LC_ALL=C tr -cd '\040-\176' | tr -d '`' | cut -c1-100; }
 COMMIT=$(clean "$(git log --oneline -1 2>/dev/null || echo "unknown")")
 DIFF_STAT=$(clean "$(git diff --stat HEAD~1..HEAD 2>/dev/null | tail -1 | sed 's/^ *//' || echo "")")
 BRANCH=$(clean "$(git branch --show-current 2>/dev/null || echo "unknown")")
+BRANCH="${BRANCH:-detached}"  # an empty name means a detached HEAD
 
 # 3. Map branch to archive file (mirrors /checkpoint skill mapping)
 case "$BRANCH" in
