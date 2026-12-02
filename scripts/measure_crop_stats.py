@@ -196,7 +196,8 @@ def summarise_shift(per_frame: list[np.ndarray]) -> dict:
 
     The dataset draws one peak per crop uniformly within a frame, so a peak of a frame with
     n peaks counts 1/n. `shift_mean_all_px` averages over all positives (the unshifted ones
-    count as 0 px); `shift_mean_when_shifted_px` over the shifted ones only (0.0 if none).
+    count as 0 px); `shift_mean_when_shifted_px` over the shifted ones only (None, written
+    as null in the JSON, when none is shifted: there is nothing to average).
     """
     per_frame = [s for s in per_frame if s.size]
     if not per_frame:
@@ -206,7 +207,7 @@ def summarise_shift(per_frame: list[np.ndarray]) -> dict:
     shifted = (values > 0).astype(float)
     p_shifted = float(np.average(shifted, weights=weights))
     when_shifted = (
-        float(np.average(values, weights=weights * shifted)) if p_shifted > 0 else 0.0
+        float(np.average(values, weights=weights * shifted)) if p_shifted > 0 else None
     )
     return {
         "n_frames": len(per_frame),
@@ -324,10 +325,11 @@ def main() -> None:
                 )
         sc = report[desc]["inframe_centring"]
         if sc.get("n_frames"):
+            only = sc["shift_mean_when_shifted_px"]
             print(
                 f"  inframe_centring         P(shifted)={sc['p_shifted']:.2f} "
                 f"mean shift (all positives)={sc['shift_mean_all_px']:.1f} px, "
-                f"(shifted only)={sc['shift_mean_when_shifted_px']:.1f} px"
+                f"(shifted only)={'n/a' if only is None else f'{only:.1f} px'}"
             )
     if args.out:
         Path(args.out).parent.mkdir(parents=True, exist_ok=True)

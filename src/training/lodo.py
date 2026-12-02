@@ -8,6 +8,7 @@ reuse the same loop without duplication.
 from __future__ import annotations
 
 import json
+import re
 import uuid
 from collections.abc import Callable
 from pathlib import Path
@@ -242,18 +243,30 @@ CROP_ARM_SUFFIX_TOKENS = {
     (POSITIVE_JITTER_UNIFORM, False): "jitteronly",
     (POSITIVE_JITTER_NONE, True): "inframe",
 }
+_RESERVED_ARM_WORDS = frozenset(CROP_ARM_SUFFIX_TOKENS.values())
+# One leading dash, words joined by single dashes (the form fold_run_name concatenates verbatim).
+_ARM_SUFFIX_FORM = re.compile(r"-[^-\s/]+(?:-[^-\s/]+)*")
 
 
 def require_run_suffix_for_crop_options(
     positive_jitter: str, crop_within_frame: bool, run_suffix: str, baseline_name: str
 ) -> None:
-    """A run with a non-default crop distribution must not share another arm's directory.
+    """A run's crop options and its run suffix must name the same crop arm.
 
-    The suffix must exist (else the run lands in the baseline directory) and must end in the
-    word that names the arm: jitter, jitteronly or inframe (a recipe prefix such as
-    `careful-` may come before it).
+    Non-default crop options need a suffix (else the run lands in the baseline directory) of the
+    form `-word[-word...]` whose last word names the arm: jitter, jitteronly or inframe (a recipe
+    prefix such as `careful-` may come before it). Default crop options must not carry one of
+    those arm words, or the run would write into that arm's directory.
     """
+    crop_within_frame = bool(crop_within_frame)
+    last_word = run_suffix.lstrip("-").split("-")[-1]
     if positive_jitter == POSITIVE_JITTER_NONE and not crop_within_frame:
+        if last_word in _RESERVED_ARM_WORDS:
+            raise ValueError(
+                f"default crop options (positive_jitter='none', crop_within_frame=False) but "
+                f"wandb.run_suffix {run_suffix!r} names the '{last_word}' crop arm; the run "
+                "would write into that arm's directory."
+            )
         return
     if not run_suffix:
         raise ValueError(
@@ -262,12 +275,22 @@ def require_run_suffix_for_crop_options(
             "Set a run suffix (e.g. -jitter)."
         )
     token = CROP_ARM_SUFFIX_TOKENS.get((positive_jitter, crop_within_frame))
-    if token is not None and run_suffix.lstrip("-").split("-")[-1] != token:
+    if token is None:
+        raise ValueError(
+            f"no run-suffix rule for positive_jitter={positive_jitter!r} with "
+            f"crop_within_frame={crop_within_frame}; add it to CROP_ARM_SUFFIX_TOKENS."
+        )
+    if not _ARM_SUFFIX_FORM.fullmatch(run_suffix):
+        raise ValueError(
+            f"wandb.run_suffix {run_suffix!r} must start with a single '-' and join its words "
+            "with single '-' (for example -careful-" + token + ")."
+        )
+    if last_word != token:
         raise ValueError(
             f"positive_jitter={positive_jitter!r} with crop_within_frame={crop_within_frame} is "
-            f"the '{token}' arm, but wandb.run_suffix is {run_suffix!r}: it must end in "
-            f"'{token}' (e.g. -{token} or -careful-{token}) so the run cannot land in another "
-            "arm's directory."
+            f"the '{token}' arm, but wandb.run_suffix is {run_suffix!r}: its last dash-separated "
+            f"word must end in '{token}' (e.g. -{token} or -careful-{token}) so the run cannot "
+            "land in another arm's directory."
         )
 
 
@@ -360,7 +383,7 @@ def _train_fold(
     jitter_edge_pad = cfg.get("asymmetric", {}).get(
         "jitter_edge_pad", POSITIVE_JITTER_EDGE_PAD
     )
-    crop_within_frame = cfg.get("asymmetric", {}).get("crop_within_frame", False)
+    crop_within_frame = bool(cfg.get("asymmetric", {}).get("crop_within_frame", False))
     require_run_suffix_for_crop_options(
         positive_jitter,
         crop_within_frame,

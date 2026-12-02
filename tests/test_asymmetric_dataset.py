@@ -953,19 +953,59 @@ def test_crop_options_run_suffix_must_name_the_arm() -> None:
     }
     for (jitter, within), token in arms.items():
         check(jitter, within, f"-{token}", "x")
-        check(jitter, within, token, "x")  # the dash is optional
         check(jitter, within, f"-careful-{token}", "x")  # recipe prefix is fine
         for other in set(arms.values()) - {token}:
             for suffix in (f"-{other}", f"-careful-{other}"):
                 with pytest.raises(ValueError, match="must end in"):
                     check(jitter, within, suffix, "x")
-        with pytest.raises(ValueError, match="must end in"):
-            check(jitter, within, "-careful", "x")  # the recipe baseline's suffix
-        with pytest.raises(ValueError, match="must end in"):
-            check(jitter, within, f"-{token}-pt100", "x")  # token must come last
+        for suffix in (
+            "-careful",  # the recipe baseline's suffix
+            f"-{token}-pt100",  # the arm word must come last
+            f"-no{token}",  # whole words only, not an endswith match
+            f"-not{token}",
+            f"-x{token}",
+        ):
+            with pytest.raises(ValueError, match="must end in"):
+                check(jitter, within, suffix, "x")
+        for suffix in (  # one leading dash, single dashes between words
+            token,
+            f"--{token}",
+            f"-{token}-",
+            f"-careful--{token}",
+            f"- {token}",
+            f"-a/{token}",
+        ):
+            with pytest.raises(ValueError, match="must start with a single"):
+                check(jitter, within, suffix, "x")
+
+
+def test_default_crop_options_must_not_carry_an_arm_word() -> None:
+    """The reverse mistake: a baseline-crop run typed into a crop arm's directory."""
+    from src.training.lodo import require_run_suffix_for_crop_options as check
+
+    for word in ("jitter", "jitteronly", "inframe"):
+        for suffix in (f"-{word}", f"-careful-{word}", word, f"--{word}"):
+            with pytest.raises(ValueError, match="names the"):
+                check("none", False, suffix, "x")
+    for suffix in (
+        "",
+        "-careful",
+        "-lpft",
+        "-pt100",
+        "-careful-ep",
+        "-jitter-randinit",
+    ):
+        check("none", False, suffix, "x")  # no crop option: the caller's own suffix
+
+
+def test_crop_option_values_are_coerced_and_unknown_pairs_refused() -> None:
+    from src.training.lodo import require_run_suffix_for_crop_options as check
+
     check(
-        "none", False, "-careful", "x"
-    )  # no crop option: any suffix is the caller's own
+        "none", 1, "-inframe", "x"
+    )  # a truthy non-bool counts as True, as in check_crop_options
+    with pytest.raises(ValueError, match="no run-suffix rule"):
+        check("sideways", True, "-jitter", "x")
 
 
 def test_check_crop_options_validates_values_and_demands_a_suffix() -> None:
@@ -979,11 +1019,31 @@ def test_check_crop_options_validates_values_and_demands_a_suffix() -> None:
         }
     )
     bad = [
-        {"asymmetric": {"positive_jitter": "uniformm"}, "wandb": {"run_suffix": "-j"}},
-        {"asymmetric": {"jitter_edge_pad": 120}, "wandb": {"run_suffix": "-j"}},
-        {"asymmetric": {"crop_within_frame": True}},  # no suffix
-        {"asymmetric": {"positive_jitter": "uniform"}, "wandb": {"run_suffix": ""}},
+        (
+            {
+                "asymmetric": {"positive_jitter": "uniformm"},
+                "wandb": {"run_suffix": "-j"},
+            },
+            "positive_jitter must be one of",
+        ),
+        (
+            {"asymmetric": {"jitter_edge_pad": 120}, "wandb": {"run_suffix": "-j"}},
+            "jitter_edge_pad must be in",
+        ),
+        ({"asymmetric": {"crop_within_frame": True}}, "baseline directory"),
+        (
+            {"asymmetric": {"positive_jitter": "uniform"}, "wandb": {"run_suffix": ""}},
+            "baseline directory",
+        ),
+        # uniform jitter without in-frame cropping is the jitter-only arm, not the jitter arm
+        (
+            {
+                "asymmetric": {"positive_jitter": "uniform"},
+                "wandb": {"run_suffix": "-jitter"},
+            },
+            "must end in 'jitteronly'",
+        ),
     ]
-    for cfg in bad:
-        with pytest.raises(ValueError):
+    for cfg, message in bad:
+        with pytest.raises(ValueError, match=message):
             check_crop_options(cfg)

@@ -882,3 +882,54 @@ class TestTrainFoldFreshStartWandbId:
         with pytest.raises(Exception):
             lodo._train_fold(cfg=_cfg(), resume_training=True, **_fold_args())
         assert fake.init_calls[0]["id"] == RUN_NAME
+
+
+class TestTrainFoldCropArmGuard:
+    """_train_fold re-checks the crop options against the run suffix it actually names the run with."""
+
+    @pytest.mark.parametrize(
+        "asym, suffix, message",
+        [
+            ({"positive_jitter": "uniform", "crop_within_frame": True}, "", "baseline"),
+            (
+                {"positive_jitter": "uniform", "crop_within_frame": True},
+                "-inframe",
+                "must end in 'jitter'",
+            ),
+            (
+                {"positive_jitter": "none", "crop_within_frame": True},
+                "-jitter",
+                "must end in 'inframe'",
+            ),
+            ({"positive_jitter": "uniform"}, "-careful", "must end in 'jitteronly'"),
+            ({}, "-inframe", "names the 'inframe' crop arm"),
+        ],
+    )
+    def test_refuses_a_suffix_that_does_not_name_the_arm(
+        self, harness, asym, suffix, message
+    ):
+        cfg = _cfg()
+        cfg["asymmetric"] = dict(asym)
+        cfg["wandb"]["run_suffix"] = suffix
+        with pytest.raises(ValueError, match=message):
+            lodo._train_fold(cfg=cfg, inference_only=True, **_fold_args())
+
+    def test_passes_the_suffix_it_names_the_run_with(self, harness, monkeypatch):
+        calls = []
+        real = lodo.require_run_suffix_for_crop_options
+
+        def spy(*args):
+            calls.append(args)
+            return real(*args)
+
+        monkeypatch.setattr(lodo, "require_run_suffix_for_crop_options", spy)
+        cfg = _cfg()
+        cfg["asymmetric"] = {"positive_jitter": "none", "crop_within_frame": True}
+        cfg["wandb"]["run_suffix"] = "-inframe"
+        try:
+            lodo._train_fold(cfg=cfg, inference_only=True, **_fold_args())
+        except (
+            Exception
+        ) as exc:  # no checkpoint in this harness: anything after the guard
+            assert "must end in" not in str(exc)
+        assert calls == [("none", True, "-inframe", RUN_NAME)]

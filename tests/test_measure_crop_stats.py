@@ -67,7 +67,7 @@ def test_summarise_shift_weights_each_frame_equally():
     )
     none_shifted = mcs.summarise_shift([np.zeros(3)])
     assert none_shifted["p_shifted"] == 0.0
-    assert none_shifted["shift_mean_when_shifted_px"] == 0.0
+    assert none_shifted["shift_mean_when_shifted_px"] is None  # nothing to average
     assert mcs.summarise_shift([]) == {"n_frames": 0}
 
 
@@ -116,3 +116,33 @@ def test_centred_within_frame_mode_keeps_its_peak_and_stays_off_the_pad():
     rows = out["centred+within_frame"]["rows"]
     assert rows and all(r[2] >= 1 for r in rows)
     assert all(r[1] == 0.0 for r in rows)
+
+
+def test_centred_within_frame_mode_is_wired_to_no_jitter_and_in_frame_bounds(
+    monkeypatch,
+):
+    """The rows above also hold for a jittered in-frame crop, so pin the crop call itself."""
+    from src.data.dataset import _crop_bounds
+
+    calls = []
+    real = mcs._path_a_crop
+
+    def spy(maps, shifted, rng, ph, pw, size, jitter=None, bounds=None):
+        calls.append((jitter, bounds, ph, pw))
+        return real(maps, shifted, rng, ph, pw, size, jitter, bounds)
+
+    monkeypatch.setattr(mcs, "_path_a_crop", spy)
+    valid, peaks = _frame()
+    draws = 3
+    mcs.frame_crop_stats(valid, peaks, np.random.default_rng(0), draws=draws)
+    modes = list(mcs.POSITIVE_MODES)  # one block of `draws` calls per positive mode
+    assert len(calls) == draws * len(modes)
+    block = modes.index("centred+within_frame")
+    for jitter, bounds, ph, pw in calls[block * draws : (block + 1) * draws]:
+        assert jitter is None  # centred, not jittered
+        assert bounds == _crop_bounds(ph, pw, mcs.CROP, True)  # kept inside the frame
+    assert mcs.POSITIVE_MODES["centred"] == (None, False)  # neighbours are untouched
+    assert mcs.POSITIVE_MODES["uniform+within_frame"] == (
+        mcs.POSITIVE_JITTER_EDGE_PAD,
+        True,
+    )
