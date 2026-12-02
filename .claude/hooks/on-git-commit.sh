@@ -8,14 +8,16 @@ set -euo pipefail
 INPUT=$(cat -)
 
 # Only act on git commit commands
-CMD=$(python3 -c "
+# The JSON goes to python on stdin: one argv string is capped at about 128 KB, and a
+# commit whose output is larger than that was silently skipped.
+CMD=$(printf '%s' "$INPUT" | python3 -c "
 import json, sys
 try:
-    d = json.loads(sys.argv[1])
+    d = json.loads(sys.stdin.read())
     print(d.get('tool_input', {}).get('command', ''))
 except Exception:
     print('')
-" "$INPUT" 2>/dev/null || echo "")
+" 2>/dev/null || echo "")
 
 case "$CMD" in
   *"git commit"*) ;;
@@ -26,16 +28,18 @@ esac
 # For the Bash tool the response is {stdout, stderr, interrupted, isImage}; "output"
 # is read as a fallback for older payloads. The line may follow other output
 # (`git status && git commit`), so every line is checked, not only the first.
-OUTPUT=$(python3 -c "
+OUTPUT=$(printf '%s' "$INPUT" | python3 -c "
 import json, sys
 try:
-    r = json.loads(sys.argv[1]).get('tool_response', {})
+    r = json.loads(sys.stdin.read()).get('tool_response', {})
     print(r.get('stdout') or r.get('output') or '' if isinstance(r, dict) else '')
 except Exception:
     print('')
-" "$INPUT" 2>/dev/null || echo "")
+" 2>/dev/null || echo "")
 
-printf '%s\n' "$OUTPUT" | grep -Eq '^\[[^]]+ [0-9a-f]{7,}\]' || exit 0
+# A here-string, not a pipe: grep -q stops at the first match, printf then dies of SIGPIPE
+# on a large output, and pipefail would turn that into "no match".
+grep -Eq '^\[[^]]+ [0-9a-f]{7,}\]' <<<"$OUTPUT" || exit 0
 
 REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 # Memory lives under the main checkout's project id, also when this runs from a worktree.
@@ -50,15 +54,19 @@ cd "$REPO"
 #    exits 0, its errors go to doc-backup.log, and a failed or killed run leaves
 #    doc-backup.FAILED, which write-session-tail.sh shows.
 mkdir -p "$(dirname "$MEM_DIR")" 2>/dev/null || true
-timeout 30 bash "$REPO/.claude/hooks/backup-docs.sh" "${MAIN_ROOT:-$REPO}" >/dev/null 2>>"$(dirname "$MEM_DIR")/doc-backup.log" || true
+{ timeout 30 bash "$REPO/.claude/hooks/backup-docs.sh" "${MAIN_ROOT:-$REPO}" >/dev/null 2>>"$(dirname "$MEM_DIR")/doc-backup.log"; } 2>/dev/null || true
 
 # 1. Update graphify knowledge graph (AST-only, no API cost)
-[ -f graphify-out/graph.json ] && graphify update . >/dev/null 2>&1 || true
+[ -f graphify-out/graph.json ] && timeout 60 graphify update . >/dev/null 2>&1 || true
 
 # 2. Gather commit metadata
-COMMIT=$(git log --oneline -1 2>/dev/null || echo "unknown")
-DIFF_STAT=$(git diff --stat HEAD~1..HEAD 2>/dev/null | tail -1 | sed 's/^ *//' || echo "")
-BRANCH=$(git branch --show-current 2>/dev/null || echo "unknown")
+# The note goes into a memory file that later sessions load as trusted context, and a
+# commit subject can come from a fetched branch, a merge or a cherry-pick: strip control
+# characters and backticks, cap the length, and write it as a code span.
+clean() { printf '%s' "$1" | tr -d '\000-\037\177`' | cut -c1-100; }
+COMMIT=$(clean "$(git log --oneline -1 2>/dev/null || echo "unknown")")
+DIFF_STAT=$(clean "$(git diff --stat HEAD~1..HEAD 2>/dev/null | tail -1 | sed 's/^ *//' || echo "")")
+BRANCH=$(clean "$(git branch --show-current 2>/dev/null || echo "unknown")")
 
 # 3. Map branch to archive file (mirrors /checkpoint skill mapping)
 case "$BRANCH" in
@@ -73,7 +81,7 @@ TARGET="${MEM_DIR}/${ARCHIVE}"
 [ -f "$TARGET" ] || exit 0
 
 # 4. Append compact commit note
-printf '\n## Commit note %s (branch: %s)\n**Commit:** %s\n**Summary:** %s\n' \
+printf '\n## Commit note %s (branch: `%s`)\n**Commit:** `%s`\n**Summary:** `%s`\n' \
   "$TIMESTAMP" "$BRANCH" "$COMMIT" "$DIFF_STAT" >> "$TARGET"
 
 # 5. Update last_verified frontmatter date
