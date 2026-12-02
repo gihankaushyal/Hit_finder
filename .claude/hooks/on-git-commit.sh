@@ -19,8 +19,10 @@ except Exception:
     print('')
 " 2>/dev/null || echo "")
 
+# `git commit`, `git -C <dir> commit`, `git -c k=v commit`: the output check below is the
+# real gate, so this only has to be permissive.
 case "$CMD" in
-  *"git commit"*) ;;
+  *git*commit*) ;;
   *) exit 0 ;;
 esac
 
@@ -39,7 +41,13 @@ except Exception:
 
 # A here-string, not a pipe: grep -q stops at the first match, printf then dies of SIGPIPE
 # on a large output, and pipefail would turn that into "no match".
-grep -Eq '^\[[^]]+ [0-9a-f]{7,}\]' <<<"$OUTPUT" || exit 0
+LINE=$(grep -E '^\[[^]]+ [0-9a-f]{7,}\]' <<<"$OUTPUT" | tail -1 || true)
+[ -n "$LINE" ] || exit 0
+# The line names the commit that was made: "[branch hash] subject", "[main (root-commit)
+# hash]", "[detached HEAD hash]". Worktrees share one object database, so the commit can be
+# read from the main checkout whichever worktree it was made in.
+COMMIT_HASH=$(sed -E 's/^\[.* ([0-9a-f]{7,})\].*/\1/' <<<"$LINE")
+COMMIT_BRANCH=$(sed -E 's/^\[(.*) [0-9a-f]{7,}\].*/\1/; s/ \(root-commit\)$//; s/^detached HEAD$/detached/' <<<"$LINE")
 
 REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 # Memory lives under the main checkout's project id, also when this runs from a worktree.
@@ -57,7 +65,13 @@ mkdir -p "$(dirname "$MEM_DIR")" 2>/dev/null || true
 { timeout 30 bash "$REPO/.claude/hooks/backup-docs.sh" "${MAIN_ROOT:-$REPO}" >/dev/null 2>>"$(dirname "$MEM_DIR")/doc-backup.log"; } 2>/dev/null || true
 
 # 1. Update graphify knowledge graph (AST-only, no API cost)
-[ -f graphify-out/graph.json ] && timeout 60 graphify update . >/dev/null 2>&1 || true
+# Only for a commit made in the main checkout: a worktree commit does not change its files.
+GIT_MAIN="${MAIN_ROOT:-$REPO}"
+MAIN_HEAD=$(git -C "$GIT_MAIN" rev-parse HEAD 2>/dev/null || true)
+THIS_COMMIT=$(git -C "$GIT_MAIN" rev-parse --verify --quiet "${COMMIT_HASH}^{commit}" 2>/dev/null || true)
+if [ -n "$THIS_COMMIT" ] && [ "$THIS_COMMIT" = "$MAIN_HEAD" ]; then
+  [ -f graphify-out/graph.json ] && timeout 60 graphify update . >/dev/null 2>&1 || true
+fi
 
 # 2. Gather commit metadata
 # The note goes into a memory file that later sessions load as trusted context, and a
@@ -65,10 +79,16 @@ mkdir -p "$(dirname "$MEM_DIR")" 2>/dev/null || true
 # ASCII only (this also drops Unicode line separators such as U+2028 and U+0085 and cannot
 # split a multi-byte character), drop backticks, cap the length, and write a code span.
 clean() { printf '%s' "$1" | LC_ALL=C tr -cd '\040-\176' | tr -d '`' | cut -c1-100; }
-COMMIT=$(clean "$(git log --oneline -1 2>/dev/null || echo "unknown")")
-DIFF_STAT=$(clean "$(git diff --stat HEAD~1..HEAD 2>/dev/null | tail -1 | sed 's/^ *//' || echo "")")
-BRANCH=$(clean "$(git branch --show-current 2>/dev/null || echo "unknown")")
-BRANCH="${BRANCH:-detached}"  # an empty name means a detached HEAD
+# The commit named on the success line, not whatever HEAD is in the main checkout.
+if [ -n "$THIS_COMMIT" ]; then
+  COMMIT=$(clean "$(git -C "$GIT_MAIN" log --oneline -1 "$THIS_COMMIT" 2>/dev/null || echo "unknown")")
+  DIFF_STAT=$(clean "$(git -C "$GIT_MAIN" show --stat --format= --first-parent "$THIS_COMMIT" 2>/dev/null | tail -1 | sed 's/^ *//' || echo "")")
+else
+  COMMIT="unknown"
+  DIFF_STAT=""
+fi
+BRANCH=$(clean "$COMMIT_BRANCH")
+BRANCH="${BRANCH:-detached}"
 
 # 3. Map branch to archive file (mirrors /checkpoint skill mapping)
 case "$BRANCH" in
