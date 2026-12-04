@@ -447,8 +447,8 @@ def run_patch_agg(
     if n_bad_patches:
         warnings.warn(
             f"{n_bad_patches} non-finite patch score(s) in {n_bad_frames} frame(s) over"
-            f" sessions {', '.join(session_ids)}: a NaN patch counts as no vote and makes"
-            " the frame's max-tile score NaN",
+            f" sessions {', '.join(session_ids)}: a NaN patch counts as no vote, and the"
+            " frame's max-tile score is non-finite",
             stacklevel=2,
         )
     y_true = np.array(all_labels, dtype=int)
@@ -565,7 +565,7 @@ def _breakdown_metrics(
     if n_bad_max:
         warnings.warn(
             f"{n_bad_max} non-finite max-tile score(s): ap_max and auc_max are NaN",
-            stacklevel=2,
+            stacklevel=3,
         )
     max_ok = both and not n_bad_max
     return {

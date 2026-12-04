@@ -121,7 +121,10 @@ a warning gives the count (and the sessions); the per-frame scores and the resul
 written, so the frames can be found. Under `aggregation: vote` the frame score is always finite (a NaN patch
 counts as no vote); it makes only the max-tile score NaN (its recall keys and the `ap_max` / `auc_max`
 breakdown entries, which warn). `run_patch_agg` also warns once per call with the number of
-non-finite patch scores and of the frames that hold them, so a NaN model is not silent under `vote`.
+non-finite patch scores and of the frames that hold them, so a NaN model is not silent under `vote`
+in the test evaluation and in `--inference-only`. In validation the same call runs every epoch from one
+line, and Python's default warning filter prints an identical warning once per process: the later
+epochs show only the epoch line, whose `val_F1` stays finite under `vote`.
 A NaN validation F1 never wins `best.pt` through the improvement test and counts towards early
 stopping. If every epoch is NaN, the existing final-epoch fallback writes `best.pt` with `val_f1` and
 `inference_threshold` NaN, and the test step then uses the fixed 0.5 threshold (printed as option 2).
