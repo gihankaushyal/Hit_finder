@@ -19,6 +19,17 @@ __all__ = [
 ]
 
 
+def _require_finite(y_score: np.ndarray, name: str) -> None:
+    """Raise ValueError when y_score has a NaN or infinite value.
+
+    A non-finite score would otherwise take a place in the ranking silently, and the metrics
+    place it differently (a NaN frame ranks first in average_precision, last in auc_roc).
+    """
+    n_bad = int((~np.isfinite(y_score)).sum())
+    if n_bad:
+        raise ValueError(f"{name}: {n_bad} non-finite score(s)")
+
+
 def average_precision(y_true: np.ndarray, y_score: np.ndarray) -> float:
     """Area under the precision-recall curve (interpolation-free, sklearn-compatible).
 
@@ -28,10 +39,12 @@ def average_precision(y_true: np.ndarray, y_score: np.ndarray) -> float:
     front of a tie group).  This is the same stable-sort reversal sklearn uses
     internally in ``precision_recall_curve``.
 
-    Returns 0.0 if there are no positive examples.
+    Returns 0.0 if there are no positive examples. Raises ValueError on a NaN or
+    infinite score.
     """
     y_true = np.asarray(y_true, dtype=float)
     y_score = np.asarray(y_score, dtype=float)
+    _require_finite(y_score, "average_precision")
 
     sorted_idx = np.argsort(y_score, kind="stable")[::-1]
     y_sorted = y_true[sorted_idx]
@@ -50,10 +63,12 @@ def average_precision(y_true: np.ndarray, y_score: np.ndarray) -> float:
 def auc_roc(y_true: np.ndarray, y_score: np.ndarray) -> float:
     """Area under the ROC curve via trapezoidal integration.
 
-    Returns 0.5 if all labels are the same class (AUC undefined).
+    Returns 0.5 if all labels are the same class (AUC undefined). Raises ValueError on a
+    NaN or infinite score.
     """
     y_true = np.asarray(y_true, dtype=float)
     y_score = np.asarray(y_score, dtype=float)
+    _require_finite(y_score, "auc_roc")
 
     sorted_idx = np.lexsort((-y_true, -y_score))
     y_sorted = y_true[sorted_idx]
@@ -74,10 +89,12 @@ def f1_at_optimal_threshold(
 ) -> tuple[float, float]:
     """F1 score and the threshold that maximises it.
 
-    Returns (best_f1, best_threshold). Iterates over all unique score values.
+    Returns (best_f1, best_threshold). Iterates over all unique score values. Raises
+    ValueError on a NaN or infinite score.
     """
     y_true = np.asarray(y_true, dtype=float)
     y_score = np.asarray(y_score, dtype=float)
+    _require_finite(y_score, "f1_at_optimal_threshold")
 
     if y_true.sum() == 0:
         return 0.0, float("nan")
@@ -131,9 +148,7 @@ def recall_at_fprs(
     """`recall_at_fpr` at several targets from one sort: one (recall, FPR) per target."""
     y_true = np.asarray(y_true, dtype=float)
     y_score = np.asarray(y_score, dtype=float)
-    if not np.isfinite(y_score).all():
-        bad = int((~np.isfinite(y_score)).sum())
-        raise ValueError(f"recall_at_fprs: {bad} non-finite score(s)")
+    _require_finite(y_score, "recall_at_fprs")
     n_pos = y_true.sum()
     n_neg = len(y_true) - n_pos
     if n_pos == 0 or n_neg == 0:

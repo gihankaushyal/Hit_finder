@@ -161,6 +161,25 @@ def load_split_artifact(path: str | Path) -> dict:
         return json.load(f)
 
 
+HEADLINE_KEYS = ("ap", "auc_roc", "f1", "threshold")
+
+
+def _nan_headline(y_score: np.ndarray, where: str = "") -> dict[str, float] | None:
+    """NaN for the four headline keys, with one warning, when y_score is not all finite.
+
+    Returns None when every score is finite. AP, AUC and F1 rank a NaN frame differently
+    (first, last, never positive), so none of them is a measurement on such a score.
+    """
+    n_bad = int((~np.isfinite(y_score)).sum())
+    if not n_bad:
+        return None
+    warnings.warn(
+        f"{n_bad} non-finite score(s){where}: {', '.join(HEADLINE_KEYS)} are NaN",
+        stacklevel=3,
+    )
+    return dict.fromkeys(HEADLINE_KEYS, float("nan"))
+
+
 def run_on_loader(
     model: torch.nn.Module,
     loader: DataLoader,
@@ -199,6 +218,9 @@ def run_on_loader(
     y_score = np.concatenate(all_scores)
     y_true = np.concatenate(all_labels)
 
+    nan_keys = _nan_headline(y_score)
+    if nan_keys is not None:
+        return nan_keys
     best_f1, threshold = f1_at_optimal_threshold(y_true, y_score)
     return {
         "ap": average_precision(y_true, y_score),
@@ -427,13 +449,17 @@ def run_patch_agg(
             out.update(_recall_metrics(y_true, vote, max_score, session_ids))
     else:
         y_score = np.array(all_scores)
-        best_f1, threshold = f1_at_optimal_threshold(y_true, y_score)
-        out = {
-            "ap": average_precision(y_true, y_score),
-            "auc_roc": auc_roc(y_true, y_score),
-            "f1": best_f1,
-            "threshold": threshold,
-        }
+        nan_keys = _nan_headline(y_score, f" over sessions {', '.join(session_ids)}")
+        if nan_keys is not None:
+            out = nan_keys
+        else:
+            best_f1, threshold = f1_at_optimal_threshold(y_true, y_score)
+            out = {
+                "ap": average_precision(y_true, y_score),
+                "auc_roc": auc_roc(y_true, y_score),
+                "f1": best_f1,
+                "threshold": threshold,
+            }
         if return_test_metrics:
             out.update(_recall_metrics(y_true, y_score, max_score, session_ids))
         if return_breakdown:
@@ -523,11 +549,12 @@ def _breakdown_metrics(
     pos, neg = y_true == 1, y_true == 0
     nan = float("nan")
     both = bool(pos.any() and neg.any())
+    max_ok = both and bool(np.isfinite(max_score).all())  # np.unique collapses NaNs
     return {
         "pos_zero_vote_frac": float((vote[pos] == 0).mean()) if pos.any() else nan,
         "neg_any_vote_frac": float((vote[neg] > 0).mean()) if neg.any() else nan,
-        "ap_max": _tie_aware_ap(y_true, max_score) if both else nan,
-        "auc_max": _tie_aware_auc(y_true, max_score) if both else nan,
+        "ap_max": _tie_aware_ap(y_true, max_score) if max_ok else nan,
+        "auc_max": _tie_aware_auc(y_true, max_score) if max_ok else nan,
         "ap_vote_tieaware": _tie_aware_ap(y_true, vote) if both else nan,
         "auc_vote_tieaware": _tie_aware_auc(y_true, vote) if both else nan,
         "pos_vote_mean": float(vote[pos].mean()) if pos.any() else nan,

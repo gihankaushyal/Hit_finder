@@ -613,3 +613,53 @@ def test_recall_at_fpr_rejects_non_finite_scores(bad):
 
     with pytest.raises(ValueError, match="1 non-finite"):
         recall_at_fpr(np.array([1, 0, 0]), np.array([0.9, bad, 0.1]), 1e-2)
+
+
+_METRIC_FUNCS = [
+    ("average_precision", average_precision),
+    ("auc_roc", auc_roc),
+    ("f1_at_optimal_threshold", f1_at_optimal_threshold),
+]
+
+
+@pytest.mark.parametrize("bad", [float("nan"), float("inf"), float("-inf")])
+@pytest.mark.parametrize(("name", "fn"), _METRIC_FUNCS)
+def test_metric_functions_reject_non_finite_scores(name, fn, bad):
+    y = np.array([1, 1, 0, 0])
+    s = np.array([0.9, bad, 0.2, 0.1])
+    with pytest.raises(ValueError, match=f"^{name}: 1 non-finite score"):
+        fn(y, s)
+
+
+def test_metric_functions_keep_their_result_on_empty_input():
+    empty = np.array([])
+    assert average_precision(empty, empty) == 0.0
+    assert auc_roc(empty, empty) == 0.5
+    f1, threshold = f1_at_optimal_threshold(empty, empty)
+    assert f1 == 0.0 and np.isnan(threshold)
+
+
+class _NanModel(torch.nn.Module):
+    """Returns NaN logits for every sample."""
+
+    def forward(self, x: torch.Tensor) -> torch.Tensor:
+        return torch.full((x.shape[0], 1), float("nan"))
+
+
+def test_run_on_loader_non_finite_scores_give_nan_keys_and_warn():
+    with pytest.warns(UserWarning, match="4 non-finite score"):
+        result = run_on_loader(_NanModel(), _make_perfect_loader(), device="cpu")
+    assert set(result) == {"ap", "auc_roc", "f1", "threshold"}
+    assert all(np.isnan(v) for v in result.values())
+
+
+def test_breakdown_max_entries_are_nan_when_the_max_tile_score_is_not_finite():
+    from src.evaluation.benchmark import _breakdown_metrics
+
+    y = np.array([1, 1, 0, 0])
+    vote = np.array([0.5, 0.25, 0.0, 0.0])
+    mx = np.array([0.9, np.nan, 0.1, 0.1])
+    m = _breakdown_metrics(y, vote, mx)
+    assert np.isnan(m["ap_max"]) and np.isnan(m["auc_max"])
+    assert np.isfinite(m["ap_vote_tieaware"]) and np.isfinite(m["auc_vote_tieaware"])
+    assert m["pos_vote_mean"] == pytest.approx(0.375)
