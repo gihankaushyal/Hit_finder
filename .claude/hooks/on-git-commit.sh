@@ -19,12 +19,11 @@ except Exception:
     print('')
 " 2>/dev/null || echo "")
 
-# `git commit`, `git -C <dir> commit`, `git -c k=v commit`: the output check below is the
-# real gate, so this only has to be permissive.
-case "$CMD" in
-  *git*commit*) ;;
-  *) exit 0 ;;
-esac
+# `git commit`, `git -C <dir> commit`, `git -c k=v commit`, `git --no-pager commit`, after a
+# `cd`, `;` or `&&`. The word before "git" must not be part of a name (test_on_git_commit_hook.py,
+# git-commit-notes.md), so those do not enter. The output check below is the real gate.
+GIT_COMMIT_RE='(^|[^[:alnum:]_/.-])git([[:space:]]+(-C|-c)[[:space:]]+[^[:space:]]+|[[:space:]]+--[a-z-]+(=[^[:space:]]+)?)*[[:space:]]+commit([[:space:]]|$)'
+[[ "$CMD" =~ $GIT_COMMIT_RE ]] || exit 0
 
 # Only act when a commit succeeded: git prints a "[branch hash] subject" line.
 # For the Bash tool the response is {stdout, stderr, interrupted, isImage}; "output"
@@ -70,8 +69,10 @@ mkdir -p "$(dirname "$MEM_DIR")" 2>/dev/null || true
 GIT_MAIN="${MAIN_ROOT:-$REPO}"
 MAIN_HEAD=$(git -C "$GIT_MAIN" rev-parse HEAD 2>/dev/null || true)
 THIS_COMMIT=$(git -C "$GIT_MAIN" rev-parse --verify --quiet "${COMMIT_HASH}^{commit}" 2>/dev/null || true)
+# It runs in the folder the check above looked at: the hook may live in a worktree (a session
+# opened there), where `.` would be the wrong checkout.
 if [ -n "$THIS_COMMIT" ] && [ "$THIS_COMMIT" = "$MAIN_HEAD" ]; then
-  [ -f graphify-out/graph.json ] && timeout 60 graphify update . >/dev/null 2>&1 || true
+  [ -f "$GIT_MAIN/graphify-out/graph.json" ] && { cd "$GIT_MAIN" && timeout 60 graphify update . >/dev/null 2>&1; } || true
 fi
 
 # 2. Gather commit metadata
@@ -85,7 +86,8 @@ clean() { printf '%s' "$1" | LC_ALL=C tr -cd '\040-\176' | tr -d '`' | cut -c1-1
 [ -n "$THIS_COMMIT" ] || exit 0
 
 # The commit named on the success line, not whatever HEAD is in the main checkout.
-COMMIT=$(clean "$(git -C "$GIT_MAIN" log --oneline -1 "$THIS_COMMIT" 2>/dev/null || echo "unknown")")
+COMMIT=$(clean "$(git -C "$GIT_MAIN" log --oneline -1 "$THIS_COMMIT" 2>/dev/null || true)")
+[ -n "$COMMIT" ] || exit 0  # the commit exists (checked above); if git cannot show it, write nothing
 DIFF_STAT=$(clean "$(git -C "$GIT_MAIN" show --stat --format= --first-parent "$THIS_COMMIT" 2>/dev/null | tail -1 | sed 's/^ *//' || echo "")")
 BRANCH=$(clean "$COMMIT_BRANCH")
 BRANCH="${BRANCH:-detached}"

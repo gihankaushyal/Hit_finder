@@ -361,20 +361,14 @@ def test_a_merge_commit_summary_is_the_first_parent_diff(main_repo):
     _git(repo, "add", "extra.txt")
     _commit_stdout(repo, "topic: add a file")
     _git(repo, "checkout", "-q", "main")
-    merge = _git(repo, "merge", "--no-ff", "-m", "Merge topic", "topic")
+    merge = _git(repo, "merge", "--no-ff", "--no-commit", "topic")
     assert merge.returncode == 0, merge.stderr
-    run_hook(
-        repo,
-        home,
-        bash_payload(
-            "git merge --no-ff topic; git commit",
-            merge.stdout
-            + "\n[main "
-            + _git(repo, "rev-parse", "--short", "HEAD").stdout.strip()
-            + "] Merge topic\n",
-        ),
-    )
-    assert "**Summary:** `1 file changed" in plain.read_text()
+    out = _commit_stdout(repo, "Merge topic")  # the real success line of a merge commit
+    assert out.startswith("[main ")
+    run_hook(repo, home, bash_payload('git commit -m "Merge topic"', out))
+    note = plain.read_text()
+    assert "Merge topic" in note
+    assert "**Summary:** `1 file changed" in note
 
 
 def _stub_graphify(tmp_path: Path) -> tuple[Path, Path]:
@@ -442,3 +436,70 @@ def test_a_bracket_inside_a_subject_cannot_override_the_parsed_commit(main_repo)
     assert "(branch: `phase-05-feat`)" in note
     assert "(branch: `evil" not in note
     assert "feat: see [evil 7654321] for details" in note
+
+
+def _copy_hooks(dest: Path) -> None:
+    hooks = dest / ".claude" / "hooks"
+    hooks.mkdir(parents=True)
+    for name in ("on-git-commit.sh", "backup-docs.sh"):
+        shutil.copy(HOOKS / name, hooks / name)
+
+
+def test_graphify_runs_in_the_main_checkout_even_when_the_hook_lives_in_a_worktree(
+    main_repo, tmp_path
+):
+    repo, home = main_repo
+    (repo / "graphify-out").mkdir()
+    (repo / "graphify-out" / "graph.json").write_text("{}")
+    wt = _worktree(repo, "phase-05-feat")
+    _copy_hooks(wt)  # a session opened in the worktree runs the worktree's copy
+    bindir = tmp_path / "stubbin"
+    bindir.mkdir()
+    calls = tmp_path / "graphify-cwd.log"
+    stub = bindir / "graphify"
+    stub.write_text(f'#!/bin/sh\npwd >> "{calls}"\n')
+    stub.chmod(0o755)
+    out = _commit_stdout(repo, "main: committed while the session sits in a worktree")
+    env = {**os.environ, "HOME": str(home), "PATH": f"{bindir}:{os.environ['PATH']}"}
+    result = subprocess.run(
+        ["bash", str(wt / ".claude" / "hooks" / "on-git-commit.sh")],
+        input=json.dumps(bash_payload('git commit -m "x"', out)),
+        env=env,
+        capture_output=True,
+        text=True,
+    )
+    assert result.returncode == 0, result.stderr
+    assert calls.read_text().strip() == str(repo.resolve())
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "pytest tests/test_on_git_commit_hook.py",
+        "cat docs/git-commit-notes.md",
+        "echo digit commits",
+    ],
+)
+def test_a_command_that_only_resembles_git_commit_is_ignored(main_repo, command):
+    repo, home = main_repo
+    out = _commit_stdout(repo, "main: a real commit whose line the command printed")
+    run_hook(repo, home, bash_payload(command, out))
+    assert backup_commits(repo, home) == 0
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        'git commit -m "x"',
+        "cd /tmp/wt && git commit -m x",
+        'git -C /tmp/wt commit -m "x"',
+        'git -c user.name=t -c user.email=t@t commit -m "x"',
+        'git --no-pager commit -m "x"',
+        'git add -A; git commit -m "x"',
+    ],
+)
+def test_the_usual_ways_of_running_git_commit_are_accepted(main_repo, command):
+    repo, home = main_repo
+    out = _commit_stdout(repo, "main: made by the command under test")
+    run_hook(repo, home, bash_payload(command, out))
+    assert backup_commits(repo, home) == 1
