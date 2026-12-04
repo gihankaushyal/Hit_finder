@@ -1,0 +1,118 @@
+#!/bin/bash
+# submit_inference_grid.sh — re-score finished grid runs with --inference-only.
+#
+# Each job loads best.pt and re-evaluates the in-domain and cross-detector test sets. It writes
+# results.inference.json and scores.inference.npz next to results.json (never touching
+# results.json) and adds inference/* summary keys to the original W&B run. The new files carry
+# the recall-at-fixed-FPR keys and the per-frame scores that scripts/recall_fpr_stability.py reads.
+#
+# Usage (from a terminal, any directory):
+#   bash scripts/submit_inference_grid.sh pilot             # dry run: print the 2 pilot commands
+#   bash scripts/submit_inference_grid.sh pilot --submit    # submit them
+#   bash scripts/submit_inference_grid.sh all               # dry run: print every missing job
+#   bash scripts/submit_inference_grid.sh all --submit      # submit them (skips finished ones)
+#   bash scripts/submit_inference_grid.sh --help
+#
+# Modes:
+#   pilot   fold 3, seed 43: the ResNet18 baseline and the ViT fine-tune (the 2 runs that
+#           logged AP 0.9322 / 0.8844 in the original results.json, so the numbers can be compared).
+#   all     the full grid: 4 folds x 3 seeds x 8 arms = 96 runs. A run that already has a
+#           results.inference.json is skipped, so a partial batch can be resubmitted safely.
+#
+# Why sbatch runs under `env -i`: jobs submitted with --export=ALL inherit the submitting shell's
+# environment. From a shell with the sfx-hitfinder environment already active (for example a
+# Claude Code session), `source activate sfx-hitfinder` in the job then leaves the base python
+# in place and the job dies on `import numpy` within seconds (jobs 2885794 and 2885795,
+# 2026-12-01). Starting sbatch from a clean environment gives the job the same environment
+# the original 96 jobs had.
+#
+# Jobs read the live checkout: do not switch branches or pull while they are queued.
+
+set -euo pipefail
+
+MODE="${1:-}"
+case "${MODE}" in
+    -h|--help|"")
+        sed -n '2,/^set -euo/{ /^set -euo/d; s/^# \{0,1\}//; p }' "$0"
+        exit 0 ;;
+    pilot|all) shift ;;
+    *) echo "Error: first argument must be 'pilot' or 'all', got '${MODE}'." >&2; exit 1 ;;
+esac
+SUBMIT=0
+if [[ "${1:-}" == "--submit" ]]; then SUBMIT=1; shift; fi
+if [[ $# -gt 0 ]]; then echo "Error: unexpected argument '$1'." >&2; exit 1; fi
+
+REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+cd "${REPO}"
+SBATCH="$(command -v sbatch)" || { echo "Error: sbatch not found on PATH." >&2; exit 1; }
+
+# Evaluation only, so far shorter than the training jobs' 24 h (ResNet18) and 96 h (ViT).
+TIME_LIMIT=06:00:00
+
+# arm | submit script | TRAIN_CONFIG | extra arguments | run folder (F = fold, S = seed)
+# These match the sacct submit lines of the original grid jobs (run prefixes and --run-suffix
+# included), so each job resolves to the checkpoint folder it is meant to re-score.
+ARMS=(
+    "r18|scripts/submit_asymmetric_lodo_fold.sh|configs/supervised/resnet18_asymmetric.yaml||resnet18-asymmetric-v2-foldF-seedS"
+    "r18-jitter|scripts/submit_asymmetric_lodo_fold.sh|configs/supervised/resnet18_asymmetric_jitter.yaml||resnet18-asymmetric-v2-foldF-seedS-jitter"
+    "ft|scripts/submit_ssl_finetune.sh|configs/ssl/mae_finetune.yaml||vits16-mae-finetune-v2-foldF-seedS"
+    "ft-jitter|scripts/submit_ssl_finetune.sh|configs/ssl/mae_finetune_jitter.yaml|--run-suffix jitter|vits16-mae-finetune-v2-foldF-seedS-jitter"
+    "ft-careful|scripts/submit_ssl_finetune.sh|configs/ssl/mae_finetune_careful.yaml|--run-suffix careful|vits16-mae-finetune-v2-foldF-seedS-careful"
+    "ft-careful-jitter|scripts/submit_ssl_finetune.sh|configs/ssl/mae_finetune_careful_jitter.yaml|--run-suffix careful-jitter|vits16-mae-finetune-v2-foldF-seedS-careful-jitter"
+    "probe|scripts/submit_ssl_finetune.sh|configs/ssl/mae_finetune.yaml|--linear-probe|vits16-mae-probe-v2-foldF-seedS"
+    "probe-jitter|scripts/submit_ssl_finetune.sh|configs/ssl/mae_finetune_jitter.yaml|--linear-probe --run-suffix jitter|vits16-mae-probe-v2-foldF-seedS-jitter"
+)
+
+if [[ "${MODE}" == "pilot" ]]; then
+    FOLDS=(3); SEEDS=(43); WANTED=" r18 ft "
+else
+    FOLDS=(1 2 3 4); SEEDS=(42 43 44); WANTED=""
+fi
+
+# A manifest of what was submitted, so the jobs can be matched to their run folders afterwards.
+MANIFEST="logs/inference_grid_${MODE}_$(date +%Y%m%d-%H%M%S).txt"
+if (( SUBMIT )); then mkdir -p logs; : > "${MANIFEST}"; fi
+
+n=0; skipped=0; missing=0
+for fold in "${FOLDS[@]}"; do
+    for seed in "${SEEDS[@]}"; do
+        for spec in "${ARMS[@]}"; do
+            IFS='|' read -r arm script cfg extra pattern <<<"${spec}"
+            [[ -n "${WANTED}" && "${WANTED}" != *" ${arm} "* ]] && continue
+            run="${pattern/foldF/fold${fold}}"; run="${run/seedS/seed${seed}}"
+            dir="checkpoints/${run}"
+            if [[ ! -f "${dir}/best.pt" || ! -f "${dir}/results.json" ]]; then
+                echo "MISSING best.pt or results.json: ${dir}" >&2; missing=$((missing + 1)); continue
+            fi
+            if [[ -e "${dir}/results.inference.json" ]]; then
+                echo "skip (results.inference.json exists): ${dir}"; skipped=$((skipped + 1)); continue
+            fi
+            if [[ "${script}" == *asymmetric* ]]; then
+                args=("${fold}" resnet18-asymmetric-v2)
+            else
+                args=("${fold}" vits16-mae-v2 mae-vits16-v2)
+            fi
+            # shellcheck disable=SC2206  # ${extra} is split on purpose
+            cmd=("${SBATCH}" --parsable --time="${TIME_LIMIT}" --job-name="sfx-infer-${arm}"
+                 "--export=ALL,TRAIN_SEED=${seed},RESUME_FLAG=--inference-only,TRAIN_CONFIG=${cfg}"
+                 "${script}" "${args[@]}" ${extra})
+            n=$((n + 1))
+            if (( SUBMIT )); then
+                jid="$(env -i HOME="${HOME}" USER="${USER}" LOGNAME="${USER}" \
+                    PATH=/usr/local/bin:/usr/bin:/bin "${cmd[@]}")"
+                echo "${jid} ${dir}" | tee -a "${MANIFEST}"
+            else
+                echo "${cmd[*]}"
+            fi
+        done
+    done
+done
+
+echo "---"
+echo "jobs: ${n}  skipped: ${skipped}  missing inputs: ${missing}"
+if (( SUBMIT )); then
+    echo "job ids and run folders: ${MANIFEST}"
+else
+    echo "dry run: nothing submitted. Add --submit to submit."
+fi
+(( missing == 0 ))
