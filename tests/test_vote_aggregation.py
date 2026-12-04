@@ -232,7 +232,11 @@ def test_a_nan_max_tile_score_leaves_the_aggregation_keys_and_warns():
 
 
 class _NanFirstPatchModel(torch.nn.Module):
-    """Scores every patch 0.8, except the first patch of the first call: NaN."""
+    """Scores every patch 0.8, except the first patch of the first call: NaN.
+
+    run_patch_agg makes one call per frame (a 448x448 frame has 4 tiles, below the
+    inference batch size), so the first call is frame 0 of session s0, the hit frame.
+    """
 
     def __init__(self) -> None:
         super().__init__()
@@ -274,16 +278,45 @@ def test_a_nan_frame_score_gives_nan_headline_keys_and_keeps_the_scores(tmp_path
         )  # fmt: skip
     for key in ("ap", "auc_roc", "f1", "threshold"):
         assert np.isnan(out[key]), key
+    assert all(
+        np.isnan(out[k]) for k in out if "at_fpr" in k
+    )  # same array as the headline
+    assert set(out["scores"]) == {"y_true", "vote", "max", "session"}
     assert int(np.isnan(out["scores"]["max"]).sum()) == 1  # the frame stays inspectable
     assert np.isfinite(out["scores"]["vote"]).all()
 
 
 def test_a_nan_patch_under_vote_keeps_the_headline_and_nans_the_max_breakdown(tmp_path):
-    out = run_patch_agg(
-        _NanFirstPatchModel(), _two_session_map(tmp_path), ["s0", "s1"],
-        device="cpu", aggregation="vote", return_breakdown=True,
-    )  # fmt: skip
+    with pytest.warns(UserWarning, match="1 non-finite patch score.* 1 frame.*s0, s1"):
+        out = run_patch_agg(
+            _NanFirstPatchModel(), _two_session_map(tmp_path), ["s0", "s1"],
+            device="cpu", aggregation="vote", return_breakdown=True,
+        )  # fmt: skip
     assert all(np.isfinite(out[k]) for k in ("ap", "auc_roc", "f1"))
     assert np.isnan(out["ap_max"]) and np.isnan(out["auc_max"])
     assert np.isfinite(out["ap_vote_tieaware"])
     assert np.isfinite(out["auc_vote_tieaware"])
+
+
+def test_a_nan_patch_under_vote_with_test_metrics_nans_only_the_max_recall_keys(
+    tmp_path,
+):
+    with pytest.warns(UserWarning, match="1 non-finite patch score"):
+        out = run_patch_agg(
+            _NanFirstPatchModel(), _two_session_map(tmp_path), ["s0", "s1"],
+            device="cpu", aggregation="vote", return_test_metrics=True,
+        )  # fmt: skip
+    assert np.isfinite(out["recall_at_fpr_1e-2"])  # the vote score is the headline here
+    assert np.isnan(out["max_recall_at_fpr_1e-2"])
+    assert (
+        np.isnan(out["scores"]["max"]).sum() == 1
+        and np.isfinite(out["scores"]["vote"]).all()
+    )
+
+
+def test_finite_scores_emit_no_non_finite_warning(tmp_path, recwarn):
+    run_patch_agg(
+        _FixedScoreModel(0.8), _two_session_map(tmp_path), ["s0", "s1"],
+        device="cpu", return_test_metrics=True, return_breakdown=True,
+    )  # fmt: skip
+    assert not [w for w in recwarn if "non-finite" in str(w.message)]

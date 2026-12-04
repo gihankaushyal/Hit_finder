@@ -308,6 +308,8 @@ def run_patch_agg(
     all_vote_scores: list[float] = []
     all_max_scores: list[float] = []
     all_sessions: list[str] = []
+    n_bad_patches = 0  # non-finite patch scores, and the frames that hold them
+    n_bad_frames = 0
 
     for sid in session_ids:
         path = Path(session_map[sid])
@@ -422,6 +424,9 @@ def run_patch_agg(
 
             patch_scores = np.concatenate(patch_scores_list)
             n_patches = len(patch_scores)
+            n_bad = int((~np.isfinite(patch_scores)).sum())
+            n_bad_patches += n_bad
+            n_bad_frames += bool(n_bad)
             vote_frac = float((patch_scores > VOTE_SCORE_THRESHOLD).sum()) / max(
                 n_patches, 1
             )
@@ -439,6 +444,13 @@ def run_patch_agg(
             all_labels.append(int(round(float(labels_arr[frame_idx]))))
             all_sessions.append(sid)
 
+    if n_bad_patches:
+        warnings.warn(
+            f"{n_bad_patches} non-finite patch score(s) in {n_bad_frames} frame(s) over"
+            f" sessions {', '.join(session_ids)}: a NaN patch counts as no vote and makes"
+            " the frame's max-tile score NaN",
+            stacklevel=2,
+        )
     y_true = np.array(all_labels, dtype=int)
     vote = np.array(all_vote_scores, dtype=float)
     max_score = np.array(all_max_scores, dtype=float)
@@ -549,7 +561,13 @@ def _breakdown_metrics(
     pos, neg = y_true == 1, y_true == 0
     nan = float("nan")
     both = bool(pos.any() and neg.any())
-    max_ok = both and bool(np.isfinite(max_score).all())  # np.unique collapses NaNs
+    n_bad_max = int((~np.isfinite(max_score)).sum())  # np.unique collapses NaNs
+    if n_bad_max:
+        warnings.warn(
+            f"{n_bad_max} non-finite max-tile score(s): ap_max and auc_max are NaN",
+            stacklevel=2,
+        )
+    max_ok = both and not n_bad_max
     return {
         "pos_zero_vote_frac": float((vote[pos] == 0).mean()) if pos.any() else nan,
         "neg_any_vote_frac": float((vote[neg] > 0).mean()) if neg.any() else nan,
