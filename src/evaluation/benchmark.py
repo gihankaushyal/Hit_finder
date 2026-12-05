@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import math
 import os
 import warnings
 from pathlib import Path
@@ -431,9 +432,8 @@ def run_patch_agg(
                 n_patches, 1
             )
             if n_patches and n_bad == n_patches:
-                vote_frac = float(
-                    "nan"
-                )  # every patch non-finite: no evidence either way
+                # every patch is non-finite: no evidence either way
+                vote_frac = math.nan
             if aggregation == "vote":
                 frame_score = vote_frac
             elif aggregation == "max":
@@ -576,7 +576,8 @@ def _breakdown_metrics(
     n_bad_vote = int((~np.isfinite(vote)).sum())
     if n_bad_vote:
         warnings.warn(
-            f"{n_bad_vote} non-finite vote score(s): the vote entries are NaN",
+            f"{n_bad_vote} non-finite vote score(s) (a frame whose patches are all"
+            " non-finite): the vote entries are NaN",
             stacklevel=3,
         )
     pos_ok, neg_ok = pos.any() and not n_bad_vote, neg.any() and not n_bad_vote

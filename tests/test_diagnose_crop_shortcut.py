@@ -27,5 +27,6 @@ def test_pair_metrics_of_an_empty_group_is_none(pos, neg):
 
 @pytest.mark.parametrize("bad", [float("nan"), float("inf")])
 def test_pair_metrics_with_a_non_finite_score_is_none_and_says_so(bad, capsys):
-    assert dcs.pair_metrics(np.array([0.9, bad]), np.array([0.1, 0.2])) is None
-    assert "1 non-finite crop score" in capsys.readouterr().err
+    assert dcs.pair_metrics(np.array([0.9, bad]), np.array([0.1, 0.2]), "g1") is None
+    err = capsys.readouterr().err
+    assert "1 non-finite crop score" in err and "'g1'" in err

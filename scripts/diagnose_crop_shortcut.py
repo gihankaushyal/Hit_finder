@@ -161,12 +161,12 @@ def _score(model: torch.nn.Module, crops: list[np.ndarray], device: str) -> np.n
     return np.concatenate(out) if out else np.empty(0)
 
 
-def pair_metrics(pos: np.ndarray, neg: np.ndarray) -> dict | None:
+def pair_metrics(pos: np.ndarray, neg: np.ndarray, name: str = "") -> dict | None:
     """AP and AUC of the positive crop scores against the negative ones.
 
     None when either group is empty, or when a score is NaN or infinite (average_precision
-    and auc_roc raise on one; a warning on stderr says so, so one unstable checkpoint does
-    not stop a sweep over many).
+    and auc_roc raise on one; a warning on stderr names the group, so one unstable
+    checkpoint does not stop a sweep over many).
     """
     if len(pos) == 0 or len(neg) == 0:
         return None
@@ -175,7 +175,8 @@ def pair_metrics(pos: np.ndarray, neg: np.ndarray) -> dict | None:
     n_bad = int((~np.isfinite(s)).sum())
     if n_bad:
         print(
-            f"  warning: {n_bad} non-finite crop score(s); metrics skipped for this group",
+            f"  warning: {n_bad} non-finite crop score(s) in group {name or '?'!r};"
+            " metrics skipped (null in the JSON)",
             file=sys.stderr,
         )
         return None
@@ -320,16 +321,21 @@ def main() -> None:
         "n_hit_frames": n_hit,
         "n_blank_frames": n_blank,
         # Training-like control: centred positives vs both negative pools.
-        "control_centred_vs_all_neg": pair_metrics(s_centred, s_neg_all),
+        "control_centred_vs_all_neg": pair_metrics(
+            s_centred, s_neg_all, "control_centred_vs_all_neg"
+        ),
         "grid": {
-            "centred_vs_blank": pair_metrics(s_centred, s_blank),
-            "centred_vs_hard": pair_metrics(s_centred, s_hard),
-            "jittered_vs_blank": pair_metrics(s_jittered, s_blank),
-            "jittered_vs_hard": pair_metrics(s_jittered, s_hard),
+            "centred_vs_blank": pair_metrics(s_centred, s_blank, "centred_vs_blank"),
+            "centred_vs_hard": pair_metrics(s_centred, s_hard, "centred_vs_hard"),
+            "jittered_vs_blank": pair_metrics(s_jittered, s_blank, "jittered_vs_blank"),
+            "jittered_vs_hard": pair_metrics(s_jittered, s_hard, "jittered_vs_hard"),
         },
-        "jittered_vs_all_neg": pair_metrics(s_jittered, s_neg_all),
+        "jittered_vs_all_neg": pair_metrics(
+            s_jittered, s_neg_all, "jittered_vs_all_neg"
+        ),
         "offset_sweep_vs_all_neg": {
-            str(d): pair_metrics(s, s_neg_all) for d, s in s_sweep.items()
+            str(d): pair_metrics(s, s_neg_all, f"sweep_{d}px")
+            for d, s in s_sweep.items()
         },
     }
     ctrl, jit = results["control_centred_vs_all_neg"], results["jittered_vs_all_neg"]
