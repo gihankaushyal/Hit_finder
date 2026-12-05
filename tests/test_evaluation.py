@@ -664,3 +664,17 @@ def test_breakdown_max_entries_are_nan_when_the_max_tile_score_is_not_finite():
     assert np.isnan(m["ap_max"]) and np.isnan(m["auc_max"])
     assert np.isfinite(m["ap_vote_tieaware"]) and np.isfinite(m["auc_vote_tieaware"])
     assert m["pos_vote_mean"] == pytest.approx(0.375)
+
+
+def test_breakdown_vote_entries_are_nan_when_the_vote_score_is_not_finite():
+    from src.evaluation.benchmark import _breakdown_metrics
+
+    y = np.array([1, 1, 0, 0])
+    vote = np.array([0.5, np.nan, 0.0, 0.0])
+    mx = np.array([0.9, 0.8, 0.1, 0.1])
+    with pytest.warns(UserWarning, match="1 non-finite vote score"):
+        m = _breakdown_metrics(y, vote, mx)
+    for key in ("pos_zero_vote_frac", "neg_any_vote_frac", "ap_vote_tieaware",
+                "auc_vote_tieaware", "pos_vote_mean"):  # fmt: skip
+        assert np.isnan(m[key]), key
+    assert np.isfinite(m["ap_max"]) and np.isfinite(m["neg_max_mean"])

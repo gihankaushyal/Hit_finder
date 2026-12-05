@@ -161,6 +161,34 @@ def _score(model: torch.nn.Module, crops: list[np.ndarray], device: str) -> np.n
     return np.concatenate(out) if out else np.empty(0)
 
 
+def pair_metrics(pos: np.ndarray, neg: np.ndarray) -> dict | None:
+    """AP and AUC of the positive crop scores against the negative ones.
+
+    None when either group is empty, or when a score is NaN or infinite (average_precision
+    and auc_roc raise on one; a warning on stderr says so, so one unstable checkpoint does
+    not stop a sweep over many).
+    """
+    if len(pos) == 0 or len(neg) == 0:
+        return None
+    y = np.concatenate([np.ones(len(pos)), np.zeros(len(neg))])
+    s = np.concatenate([pos, neg])
+    n_bad = int((~np.isfinite(s)).sum())
+    if n_bad:
+        print(
+            f"  warning: {n_bad} non-finite crop score(s); metrics skipped for this group",
+            file=sys.stderr,
+        )
+        return None
+    return {
+        "ap": average_precision(y, s),
+        "auc": auc_roc(y, s),
+        "n_pos": int(len(pos)),
+        "n_neg": int(len(neg)),
+        "mean_pos_score": float(pos.mean()),
+        "mean_neg_score": float(neg.mean()),
+    }
+
+
 def main() -> None:
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("--config", required=True)
@@ -283,20 +311,6 @@ def main() -> None:
     s_sweep = {d: _score(model, crops, device) for d, crops in sweep.items()}
     s_neg_all = np.concatenate([s_blank, s_hard])
 
-    def metrics(pos: np.ndarray, neg: np.ndarray) -> dict | None:
-        if len(pos) == 0 or len(neg) == 0:
-            return None
-        y = np.concatenate([np.ones(len(pos)), np.zeros(len(neg))])
-        s = np.concatenate([pos, neg])
-        return {
-            "ap": average_precision(y, s),
-            "auc": auc_roc(y, s),
-            "n_pos": int(len(pos)),
-            "n_neg": int(len(neg)),
-            "mean_pos_score": float(pos.mean()),
-            "mean_neg_score": float(neg.mean()),
-        }
-
     results = {
         "fold": args.fold,
         "split": args.split,
@@ -306,16 +320,16 @@ def main() -> None:
         "n_hit_frames": n_hit,
         "n_blank_frames": n_blank,
         # Training-like control: centred positives vs both negative pools.
-        "control_centred_vs_all_neg": metrics(s_centred, s_neg_all),
+        "control_centred_vs_all_neg": pair_metrics(s_centred, s_neg_all),
         "grid": {
-            "centred_vs_blank": metrics(s_centred, s_blank),
-            "centred_vs_hard": metrics(s_centred, s_hard),
-            "jittered_vs_blank": metrics(s_jittered, s_blank),
-            "jittered_vs_hard": metrics(s_jittered, s_hard),
+            "centred_vs_blank": pair_metrics(s_centred, s_blank),
+            "centred_vs_hard": pair_metrics(s_centred, s_hard),
+            "jittered_vs_blank": pair_metrics(s_jittered, s_blank),
+            "jittered_vs_hard": pair_metrics(s_jittered, s_hard),
         },
-        "jittered_vs_all_neg": metrics(s_jittered, s_neg_all),
+        "jittered_vs_all_neg": pair_metrics(s_jittered, s_neg_all),
         "offset_sweep_vs_all_neg": {
-            str(d): metrics(s, s_neg_all) for d, s in s_sweep.items()
+            str(d): pair_metrics(s, s_neg_all) for d, s in s_sweep.items()
         },
     }
     ctrl, jit = results["control_centred_vs_all_neg"], results["jittered_vs_all_neg"]
@@ -334,7 +348,9 @@ def main() -> None:
     ]
     for name, r in rows:
         if r is None:
-            print(f"{name:30s}  (no samples)")
+            print(
+                f"{name:30s}  (no samples, or non-finite scores: see the warning above)"
+            )
             continue
         print(
             f"{name:30s}  AP={r['ap']:.4f}  AUC={r['auc']:.4f}  "

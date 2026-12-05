@@ -306,6 +306,9 @@ def test_a_nan_patch_under_vote_with_test_metrics_nans_only_the_max_recall_keys(
             _NanFirstPatchModel(), _two_session_map(tmp_path), ["s0", "s1"],
             device="cpu", aggregation="vote", return_test_metrics=True,
         )  # fmt: skip
+    assert out["scores"]["vote"][0] == pytest.approx(
+        0.75
+    )  # 3 of 4 tiles vote; the NaN one does not
     assert np.isfinite(out["recall_at_fpr_1e-2"])  # the vote score is the headline here
     assert np.isnan(out["max_recall_at_fpr_1e-2"])
     assert (
@@ -320,3 +323,21 @@ def test_finite_scores_emit_no_non_finite_warning(tmp_path, recwarn):
         device="cpu", return_test_metrics=True, return_breakdown=True,
     )  # fmt: skip
     assert not [w for w in recwarn if "non-finite" in str(w.message)]
+
+
+class _AllNanModel(torch.nn.Module):
+    """A diverged model: NaN logits for every patch."""
+
+    def forward(self, x: torch.Tensor) -> torch.Tensor:
+        return torch.full((x.shape[0], 2), float("nan"))
+
+
+def test_a_fully_diverged_model_under_vote_gives_nan_headline_keys(tmp_path):
+    with pytest.warns(UserWarning, match="4 non-finite score.*s0, s1"):
+        out = run_patch_agg(
+            _AllNanModel(), _two_session_map(tmp_path), ["s0", "s1"],
+            device="cpu", aggregation="vote", return_test_metrics=True,
+        )  # fmt: skip
+    for key in ("ap", "auc_roc", "f1", "threshold"):
+        assert np.isnan(out[key]), key  # not an all-zero vote that ties into a number
+    assert np.isnan(out["scores"]["vote"]).all()

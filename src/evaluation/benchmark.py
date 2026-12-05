@@ -430,6 +430,10 @@ def run_patch_agg(
             vote_frac = float((patch_scores > VOTE_SCORE_THRESHOLD).sum()) / max(
                 n_patches, 1
             )
+            if n_patches and n_bad == n_patches:
+                vote_frac = float(
+                    "nan"
+                )  # every patch non-finite: no evidence either way
             if aggregation == "vote":
                 frame_score = vote_frac
             elif aggregation == "max":
@@ -447,8 +451,9 @@ def run_patch_agg(
     if n_bad_patches:
         warnings.warn(
             f"{n_bad_patches} non-finite patch score(s) in {n_bad_frames} frame(s) over"
-            f" sessions {', '.join(session_ids)}: a NaN patch counts as no vote, and the"
-            " frame's max-tile score is non-finite",
+            f" sessions {', '.join(session_ids)}: a NaN patch counts as no vote (a frame whose"
+            " patches are all non-finite gets a NaN vote), and the frame's max-tile score is"
+            " non-finite",
             stacklevel=2,
         )
     y_true = np.array(all_labels, dtype=int)
@@ -568,14 +573,22 @@ def _breakdown_metrics(
             stacklevel=3,
         )
     max_ok = both and not n_bad_max
+    n_bad_vote = int((~np.isfinite(vote)).sum())
+    if n_bad_vote:
+        warnings.warn(
+            f"{n_bad_vote} non-finite vote score(s): the vote entries are NaN",
+            stacklevel=3,
+        )
+    pos_ok, neg_ok = pos.any() and not n_bad_vote, neg.any() and not n_bad_vote
+    vote_ok = both and not n_bad_vote
     return {
-        "pos_zero_vote_frac": float((vote[pos] == 0).mean()) if pos.any() else nan,
-        "neg_any_vote_frac": float((vote[neg] > 0).mean()) if neg.any() else nan,
+        "pos_zero_vote_frac": float((vote[pos] == 0).mean()) if pos_ok else nan,
+        "neg_any_vote_frac": float((vote[neg] > 0).mean()) if neg_ok else nan,
         "ap_max": _tie_aware_ap(y_true, max_score) if max_ok else nan,
         "auc_max": _tie_aware_auc(y_true, max_score) if max_ok else nan,
-        "ap_vote_tieaware": _tie_aware_ap(y_true, vote) if both else nan,
-        "auc_vote_tieaware": _tie_aware_auc(y_true, vote) if both else nan,
-        "pos_vote_mean": float(vote[pos].mean()) if pos.any() else nan,
+        "ap_vote_tieaware": _tie_aware_ap(y_true, vote) if vote_ok else nan,
+        "auc_vote_tieaware": _tie_aware_auc(y_true, vote) if vote_ok else nan,
+        "pos_vote_mean": float(vote[pos].mean()) if pos_ok else nan,
         "neg_max_mean": float(max_score[neg].mean()) if neg.any() else nan,
     }
 

@@ -118,13 +118,15 @@ differently (first, last, never positive). `average_precision`, `auc_roc`,
 `f1_at_optimal_threshold` and `recall_at_fprs` therefore raise `ValueError`. `run_patch_agg` and
 `run_on_loader` catch it for the headline frame score: `ap`, `auc_roc`, `f1` and `threshold` are NaN and
 a warning gives the count (and the sessions); the per-frame scores and the result file are still
-written, so the frames can be found. Under `aggregation: vote` the frame score is always finite (a NaN patch
-counts as no vote); it makes only the max-tile score NaN (its recall keys and the `ap_max` / `auc_max`
-breakdown entries, which warn). `run_patch_agg` also warns once per call with the number of
-non-finite patch scores and of the frames that hold them, so a NaN model is not silent under `vote`
-in the test evaluation and in `--inference-only`. In validation the same call runs every epoch from one
-line, and Python's default warning filter prints an identical warning once per process: the later
-epochs show only the epoch line, whose `val_F1` stays finite under `vote`.
+written, so the frames can be found. Under `aggregation: vote` a NaN patch counts as no vote, so a
+frame with some finite patches keeps a finite vote score; it makes only the max-tile score NaN (its recall
+keys and the `ap_max` / `auc_max` breakdown entries, which warn). A frame whose patches are all
+non-finite gets a NaN vote score, so a fully diverged model gives NaN headline keys (a visible `val_AP=nan` at
+every validation epoch, and no `best.pt` through the improvement test) and not an all-zero vote that ties into
+a number. `run_patch_agg` also warns once per call with the number of non-finite patch scores and of the
+frames that hold them. In validation the same call runs every epoch from one line, and Python's default
+warning filter prints an identical warning once per process: for a model that is only partly NaN the later
+epochs show just the epoch line, whose `val_F1` stays finite.
 A NaN validation F1 never wins `best.pt` through the improvement test and counts towards early
 stopping. If every epoch is NaN, the existing final-epoch fallback writes `best.pt` with `val_f1` and
 `inference_threshold` NaN, and the test step then uses the fixed 0.5 threshold (printed as option 2).
