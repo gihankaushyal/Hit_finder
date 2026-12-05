@@ -144,7 +144,7 @@ Metric functions and LODO orchestration. `benchmark.py` is the highest-level ent
 
 | File | Purpose | Key exports |
 |------|---------|-------------|
-| `metrics.py` | Standalone metric functions | `average_precision()`, `auc_roc()`, `f1_at_optimal_threshold()`, `recall_at_fpr()`, `recall_at_fprs()` (several targets from one sort) |
+| `metrics.py` | Standalone metric functions | `average_precision()`, `auc_roc()`, `f1_at_optimal_threshold()`, `recall_at_fpr()`, `recall_at_fprs()` (several targets from one sort); all four raise `ValueError` on a NaN or infinite score |
 | `metric_keys.py` | Names of the recall-at-fixed-FPR metrics, without numpy (re-exported by `metrics.py`) | `RECALL_FPR_TARGETS`, `RECALL_FPR_KEYS` |
 | `benchmark.py` | LODO fold orchestration + vote aggregation | `run_patch_agg()` ⚡, `build_lodo_folds()`, `build_session_stratified_split()`, `run_fold()`, `run_benchmark()`, `run_on_loader()`, `save_split_artifact()`, `load_split_artifact()`, `format_results_table()` |
 

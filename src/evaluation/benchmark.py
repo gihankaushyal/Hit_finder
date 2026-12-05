@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import math
 import os
 import warnings
 from pathlib import Path
@@ -161,6 +162,25 @@ def load_split_artifact(path: str | Path) -> dict:
         return json.load(f)
 
 
+HEADLINE_KEYS = ("ap", "auc_roc", "f1", "threshold")
+
+
+def _nan_headline(y_score: np.ndarray, where: str = "") -> dict[str, float] | None:
+    """NaN for the four headline keys, with one warning, when y_score is not all finite.
+
+    Returns None when every score is finite. AP, AUC and F1 rank a NaN frame differently
+    (first, last, never positive), so none of them is a measurement on such a score.
+    """
+    n_bad = int((~np.isfinite(y_score)).sum())
+    if not n_bad:
+        return None
+    warnings.warn(
+        f"{n_bad} non-finite score(s){where}: {', '.join(HEADLINE_KEYS)} are NaN",
+        stacklevel=3,
+    )
+    return dict.fromkeys(HEADLINE_KEYS, float("nan"))
+
+
 def run_on_loader(
     model: torch.nn.Module,
     loader: DataLoader,
@@ -199,6 +219,9 @@ def run_on_loader(
     y_score = np.concatenate(all_scores)
     y_true = np.concatenate(all_labels)
 
+    nan_keys = _nan_headline(y_score)
+    if nan_keys is not None:
+        return nan_keys
     best_f1, threshold = f1_at_optimal_threshold(y_true, y_score)
     return {
         "ap": average_precision(y_true, y_score),
@@ -286,6 +309,8 @@ def run_patch_agg(
     all_vote_scores: list[float] = []
     all_max_scores: list[float] = []
     all_sessions: list[str] = []
+    n_bad_patches = 0  # non-finite patch scores, and the frames that hold them
+    n_bad_frames = 0
 
     for sid in session_ids:
         path = Path(session_map[sid])
@@ -400,9 +425,15 @@ def run_patch_agg(
 
             patch_scores = np.concatenate(patch_scores_list)
             n_patches = len(patch_scores)
+            n_bad = int((~np.isfinite(patch_scores)).sum())
+            n_bad_patches += n_bad
+            n_bad_frames += bool(n_bad)
             vote_frac = float((patch_scores > VOTE_SCORE_THRESHOLD).sum()) / max(
                 n_patches, 1
             )
+            if n_patches and n_bad == n_patches:
+                # every patch is non-finite: no evidence either way
+                vote_frac = math.nan
             if aggregation == "vote":
                 frame_score = vote_frac
             elif aggregation == "max":
@@ -417,6 +448,14 @@ def run_patch_agg(
             all_labels.append(int(round(float(labels_arr[frame_idx]))))
             all_sessions.append(sid)
 
+    if n_bad_patches:
+        warnings.warn(
+            f"{n_bad_patches} non-finite patch score(s) in {n_bad_frames} frame(s) over"
+            f" sessions {', '.join(session_ids)}: a NaN patch counts as no vote (a frame whose"
+            " patches are all non-finite gets a NaN vote), and the frame's max-tile score is"
+            " non-finite",
+            stacklevel=2,
+        )
     y_true = np.array(all_labels, dtype=int)
     vote = np.array(all_vote_scores, dtype=float)
     max_score = np.array(all_max_scores, dtype=float)
@@ -427,13 +466,17 @@ def run_patch_agg(
             out.update(_recall_metrics(y_true, vote, max_score, session_ids))
     else:
         y_score = np.array(all_scores)
-        best_f1, threshold = f1_at_optimal_threshold(y_true, y_score)
-        out = {
-            "ap": average_precision(y_true, y_score),
-            "auc_roc": auc_roc(y_true, y_score),
-            "f1": best_f1,
-            "threshold": threshold,
-        }
+        nan_keys = _nan_headline(y_score, f" over sessions {', '.join(session_ids)}")
+        if nan_keys is not None:
+            out = nan_keys
+        else:
+            best_f1, threshold = f1_at_optimal_threshold(y_true, y_score)
+            out = {
+                "ap": average_precision(y_true, y_score),
+                "auc_roc": auc_roc(y_true, y_score),
+                "f1": best_f1,
+                "threshold": threshold,
+            }
         if return_test_metrics:
             out.update(_recall_metrics(y_true, y_score, max_score, session_ids))
         if return_breakdown:
@@ -523,14 +566,30 @@ def _breakdown_metrics(
     pos, neg = y_true == 1, y_true == 0
     nan = float("nan")
     both = bool(pos.any() and neg.any())
+    n_bad_max = int((~np.isfinite(max_score)).sum())  # np.unique collapses NaNs
+    if n_bad_max:
+        warnings.warn(
+            f"{n_bad_max} non-finite max-tile score(s): ap_max and auc_max are NaN",
+            stacklevel=3,
+        )
+    max_ok = both and not n_bad_max
+    n_bad_vote = int((~np.isfinite(vote)).sum())
+    if n_bad_vote:
+        warnings.warn(
+            f"{n_bad_vote} non-finite vote score(s) (a frame whose patches are all"
+            " non-finite): the vote entries are NaN",
+            stacklevel=3,
+        )
+    pos_ok, neg_ok = pos.any() and not n_bad_vote, neg.any() and not n_bad_vote
+    vote_ok = both and not n_bad_vote
     return {
-        "pos_zero_vote_frac": float((vote[pos] == 0).mean()) if pos.any() else nan,
-        "neg_any_vote_frac": float((vote[neg] > 0).mean()) if neg.any() else nan,
-        "ap_max": _tie_aware_ap(y_true, max_score) if both else nan,
-        "auc_max": _tie_aware_auc(y_true, max_score) if both else nan,
-        "ap_vote_tieaware": _tie_aware_ap(y_true, vote) if both else nan,
-        "auc_vote_tieaware": _tie_aware_auc(y_true, vote) if both else nan,
-        "pos_vote_mean": float(vote[pos].mean()) if pos.any() else nan,
+        "pos_zero_vote_frac": float((vote[pos] == 0).mean()) if pos_ok else nan,
+        "neg_any_vote_frac": float((vote[neg] > 0).mean()) if neg_ok else nan,
+        "ap_max": _tie_aware_ap(y_true, max_score) if max_ok else nan,
+        "auc_max": _tie_aware_auc(y_true, max_score) if max_ok else nan,
+        "ap_vote_tieaware": _tie_aware_ap(y_true, vote) if vote_ok else nan,
+        "auc_vote_tieaware": _tie_aware_auc(y_true, vote) if vote_ok else nan,
+        "pos_vote_mean": float(vote[pos].mean()) if pos_ok else nan,
         "neg_max_mean": float(max_score[neg].mean()) if neg.any() else nan,
     }
 

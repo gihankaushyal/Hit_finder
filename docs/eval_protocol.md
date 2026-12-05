@@ -1,6 +1,6 @@
 # Cross-Detector Leave-One-Detector-Out Benchmark Protocol
 
-**Version:** 2.4 — recall at fixed FPR and per-frame score files (2026-11-21); 2.3 Phase 5 update (2026-11-11); originally 1.0, Phase 1 finalization
+**Version:** 2.5 — non-finite scores (2026-12-03); 2.4 — recall at fixed FPR and per-frame score files (2026-11-21); 2.3 Phase 5 update (2026-11-11); originally 1.0, Phase 1 finalization
 **Original design:** `docs/superpowers/plans/2026-05-13-benchmark-protocol.md` (the design spec file is no longer in the repo)
 **Implementation:** `src/evaluation/benchmark.py` (splits, patch aggregation, metrics), `src/training/lodo.py` (fold loop, sessions), `src/training/inference_results.py` (result files)
 
@@ -112,6 +112,24 @@ neither). A score with a NaN or infinite value gets NaN for its recall keys and 
 warning naming the sessions (`recall_at_fprs` itself raises), so one bad patch costs the
 max-tile diagnostic, not the fold's results. They are written to the
 test blocks of the result file and to W&B (`cross/…`, `in_domain/…`).
+
+A NaN or infinite score has no place in a ranking, and AP, AUC and F1 used to place it
+differently (first, last, never positive). `average_precision`, `auc_roc`,
+`f1_at_optimal_threshold` and `recall_at_fprs` therefore raise `ValueError`. `run_patch_agg` and
+`run_on_loader` catch it for the headline frame score: `ap`, `auc_roc`, `f1` and `threshold` are NaN and
+a warning gives the count (and the sessions); the per-frame scores and the result file are still
+written, so the frames can be found. Under `aggregation: vote` a NaN patch counts as no vote, so a
+frame with some finite patches keeps a finite vote score; it makes only the max-tile score NaN (its recall
+keys and the `ap_max` / `auc_max` breakdown entries, which warn). A frame whose patches are all
+non-finite gets a NaN vote score, so a fully diverged model gives NaN headline keys (a visible `val_AP=nan` at
+every validation epoch, and no `best.pt` through the improvement test) and not an all-zero vote that ties into
+a number. `run_patch_agg` also warns once per call with the number of non-finite patch scores and of the
+frames that hold them. In validation the same call runs every epoch from one line, and Python's default
+warning filter prints an identical warning once per process: for a model that is only partly NaN the later
+epochs show just the epoch line, whose `val_F1` stays finite.
+A NaN validation F1 never wins `best.pt` through the improvement test and counts towards early
+stopping. If every epoch is NaN, the existing final-epoch fallback writes `best.pt` with `val_f1` and
+`inference_threshold` NaN, and the test step then uses the fixed 0.5 threshold (printed as option 2).
 
 Whether 10⁻³ can be reported depends on the number of negatives per fold.
 `scripts/recall_fpr_stability.py` bootstraps the saved per-frame scores (1,000
