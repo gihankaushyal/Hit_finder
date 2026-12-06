@@ -203,17 +203,29 @@ def test_submit_stops_when_squeue_is_missing(layout):
 def test_a_finished_inference_result_is_skipped(layout):
     d = layout / "checkpoints" / PILOT_RUNS[0]
     (d / "results.inference.json").write_text("{}")  # written now: newer than best.pt
+    (d / "scores.inference.npz").write_bytes(b"x")
     out = _run(layout, "pilot")
     assert out.returncode == 0, out.stderr
     assert len(_job_lines(out.stdout)) == 1
-    assert "skip (results.inference.json is newer than best.pt)" in out.stdout
+    assert "skip (results.inference.json is newer than best.pt, scores" in out.stdout
     assert "skipped: 1" in out.stdout
+
+
+def test_a_result_without_its_scores_file_is_scored_again(layout):
+    # an inference pass from before the score files existed: the JSON alone is not a finished re-score
+    d = layout / "checkpoints" / PILOT_RUNS[0]
+    (d / "results.inference.json").write_text("{}")
+    out = _run(layout, "pilot")
+    assert out.returncode == 0, out.stderr
+    assert len(_job_lines(out.stdout)) == 2
+    assert "has no finished re-score" in out.stderr
 
 
 @pytest.mark.parametrize("content, newer", [("", True), ("{}", False)])
 def test_an_empty_or_stale_inference_result_is_scored_again(layout, content, newer):
     d = layout / "checkpoints" / PILOT_RUNS[0]
     (d / "results.inference.json").write_text(content)
+    (d / "scores.inference.npz").write_bytes(b"x")
     if not newer:  # a retrain wrote a newer best.pt after the inference pass
         os.utime(d / "best.pt", None)
         past = d.stat().st_mtime - 1000
@@ -221,7 +233,7 @@ def test_an_empty_or_stale_inference_result_is_scored_again(layout, content, new
     out = _run(layout, "pilot")
     assert out.returncode == 0, out.stderr
     assert len(_job_lines(out.stdout)) == 2
-    assert "is empty or older than best.pt" in out.stderr
+    assert "has no finished re-score" in out.stderr
 
 
 def test_a_missing_checkpoint_stops_with_exit_one(layout):
@@ -229,6 +241,18 @@ def test_a_missing_checkpoint_stops_with_exit_one(layout):
     out = _run(layout, "pilot")
     assert out.returncode == 1
     assert "MISSING" in out.stderr and PILOT_RUNS[1] in out.stderr
+
+
+def test_submit_sends_nothing_when_a_run_is_missing(layout):
+    (layout / "checkpoints" / PILOT_RUNS[1] / "best.pt").unlink()
+    out = _run(layout, "pilot", "--submit")
+    assert out.returncode == 1
+    assert "MISSING" in out.stderr and "not submitting any job" in out.stderr
+    assert not (layout / "sbatch_calls.log").exists()  # not even the run that is there
+    assert not (layout / "logs").exists()
+    # the dry run still lists the commands of the runs that are there
+    dry = _run(layout, "pilot")
+    assert dry.returncode == 1 and len(_job_lines(dry.stdout)) == 1
 
 
 def test_a_failing_sbatch_stops_and_says_how_many_were_submitted(layout):

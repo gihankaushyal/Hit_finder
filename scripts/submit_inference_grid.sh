@@ -17,7 +17,11 @@
 #   pilot   fold 3, seed 43: the ResNet18 baseline and the ViT fine-tune (the 2 runs that
 #           logged AP 0.9322 / 0.8844 in the original results.json, so the numbers can be compared).
 #   all     the full grid: 4 folds x 3 seeds x 8 arms = 96 runs. A run is skipped when its
-#           results.inference.json is non-empty and newer than best.pt (a finished re-score).
+#           results.inference.json is non-empty and newer than best.pt and its
+#           scores.inference.npz is there (a finished re-score).
+#
+# Every selected run needs its best.pt and results.json: --submit submits nothing if any is
+# missing (the dry run lists them and still prints the other commands).
 #
 # --submit refuses to run while jobs named sfx-infer-* of yours are still pending or running,
 # so a batch cannot be submitted twice; resubmit after the queued jobs have finished. If sbatch
@@ -28,7 +32,9 @@
 # Claude Code session), `source activate sfx-hitfinder` in the job then leaves the base python
 # in place and the job dies on `import numpy` within seconds (jobs 2885794 and 2885795,
 # 2026-12-01). Starting sbatch from a clean environment gives the job the same environment
-# the original 96 jobs had.
+# the original 96 jobs had. It also means that variables of your shell are not passed on
+# (CACHE_NVME, WANDB_MODE, ...): the per-fold scripts' defaults apply, as in the original batch
+# (CACHE_NVME=/tmp/sfx_frame_cache). To pass one on, add it to CLEAN_ENV below.
 #
 # Jobs read the live checkout: do not switch branches or pull while they are queued.
 
@@ -96,52 +102,68 @@ if (( SUBMIT )); then
     fi
 fi
 
-# A manifest of what was submitted, so the jobs can be matched to their run folders afterwards.
-MANIFEST="logs/inference_grid_${MODE}_$(date +%Y%m%d-%H%M%S).txt"
-if (( SUBMIT )); then mkdir -p logs; : > "${MANIFEST}"; fi
+# The run folder of one (pattern, fold, seed).
+run_dir() { local d="${1/foldF/fold$2}"; echo "checkpoints/${d/seedS/seed$3}"; }
 
-n=0; skipped=0; missing=0; submitted=0
+# Pass 1: every selected run needs its inputs. With --submit nothing is submitted otherwise.
+RUNS=(); missing=0
 for fold in "${FOLDS[@]}"; do
     for seed in "${SEEDS[@]}"; do
         for spec in "${ARMS[@]}"; do
             IFS='|' read -r arm script cfg extra pattern <<<"${spec}"
             [[ -n "${WANTED}" && "${WANTED}" != *" ${arm} "* ]] && continue
-            run="${pattern/foldF/fold${fold}}"; run="${run/seedS/seed${seed}}"
-            dir="checkpoints/${run}"
+            dir="$(run_dir "${pattern}" "${fold}" "${seed}")"
             if [[ ! -f "${dir}/best.pt" || ! -f "${dir}/results.json" ]]; then
                 echo "MISSING best.pt or results.json: ${dir}" >&2; missing=$((missing + 1)); continue
             fi
-            inf="${dir}/results.inference.json"
-            if [[ -s "${inf}" && "${inf}" -nt "${dir}/best.pt" ]]; then
-                echo "skip (results.inference.json is newer than best.pt): ${dir}"
-                skipped=$((skipped + 1)); continue
-            fi
-            if [[ -e "${inf}" ]]; then
-                echo "note: ${inf} is empty or older than best.pt; re-scoring ${dir}" >&2
-            fi
-            if [[ "${script}" == *asymmetric* ]]; then
-                args=("${fold}" resnet18-asymmetric-v2)
-            else
-                args=("${fold}" vits16-mae-v2 mae-vits16-v2)
-            fi
-            # shellcheck disable=SC2206  # ${extra} is split on purpose
-            cmd=("${SBATCH}" --parsable --time="${TIME_LIMIT}" --job-name="sfx-infer-${arm}"
-                 "--export=ALL,TRAIN_SEED=${seed},RESUME_FLAG=--inference-only,TRAIN_CONFIG=${cfg}"
-                 "${script}" "${args[@]}" ${extra})
-            n=$((n + 1))
-            if (( SUBMIT )); then
-                if ! jid="$("${CLEAN_ENV[@]}" "${cmd[@]}")" || [[ -z "${jid}" ]]; then
-                    echo "Error: sbatch failed or returned no job id for ${dir}; ${submitted} job(s)" \
-                         "were submitted before it, listed in ${MANIFEST}." >&2
-                    exit 1
-                fi
-                submitted=$((submitted + 1))
-                echo "${jid} ${dir}" | tee -a "${MANIFEST}"
-            else
-                printf '%q ' "${CLEAN_ENV[@]}" "${cmd[@]}"; echo
-            fi
+            RUNS+=("${fold}|${seed}|${spec}")
         done
     done
+done
+if (( SUBMIT && missing > 0 )); then
+    echo "Error: ${missing} run(s) have no best.pt or results.json (listed above); not submitting any job." >&2
+    exit 1
+fi
+
+# A manifest of what was submitted, so the jobs can be matched to their run folders afterwards.
+MANIFEST="logs/inference_grid_${MODE}_$(date +%Y%m%d-%H%M%S).txt"
+if (( SUBMIT )); then mkdir -p logs; : > "${MANIFEST}"; fi
+
+# Pass 2: skip the finished re-scores, then print (dry run) or submit one job per remaining run.
+n=0; skipped=0; submitted=0
+for entry in "${RUNS[@]+"${RUNS[@]}"}"; do
+    IFS='|' read -r fold seed arm script cfg extra pattern <<<"${entry}"
+    dir="$(run_dir "${pattern}" "${fold}" "${seed}")"
+    inf="${dir}/results.inference.json"
+    if [[ -s "${inf}" && -s "${dir}/scores.inference.npz" && "${inf}" -nt "${dir}/best.pt" ]]; then
+        echo "skip (results.inference.json is newer than best.pt, scores.inference.npz is there): ${dir}"
+        skipped=$((skipped + 1)); continue
+    fi
+    if [[ -e "${inf}" || -e "${dir}/scores.inference.npz" ]]; then
+        echo "note: ${dir} has no finished re-score (results.inference.json empty or older than" \
+             "best.pt, or scores.inference.npz missing); re-scoring" >&2
+    fi
+    if [[ "${script}" == *asymmetric* ]]; then
+        args=("${fold}" resnet18-asymmetric-v2)
+    else
+        args=("${fold}" vits16-mae-v2 mae-vits16-v2)
+    fi
+    # shellcheck disable=SC2206  # ${extra} is split on purpose
+    cmd=("${SBATCH}" --parsable --time="${TIME_LIMIT}" --job-name="sfx-infer-${arm}"
+         "--export=ALL,TRAIN_SEED=${seed},RESUME_FLAG=--inference-only,TRAIN_CONFIG=${cfg}"
+         "${script}" "${args[@]}" ${extra})
+    n=$((n + 1))
+    if (( SUBMIT )); then
+        if ! jid="$("${CLEAN_ENV[@]}" "${cmd[@]}")" || [[ -z "${jid}" ]]; then
+            echo "Error: sbatch failed or returned no job id for ${dir}; ${submitted} job(s)" \
+                 "were submitted before it, listed in ${MANIFEST}." >&2
+            exit 1
+        fi
+        submitted=$((submitted + 1))
+        echo "${jid} ${dir}" | tee -a "${MANIFEST}"
+    else
+        printf '%q ' "${CLEAN_ENV[@]}" "${cmd[@]}"; echo
+    fi
 done
 
 echo "---"
