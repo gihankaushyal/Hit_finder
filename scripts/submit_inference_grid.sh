@@ -16,8 +16,12 @@
 # Modes:
 #   pilot   fold 3, seed 43: the ResNet18 baseline and the ViT fine-tune (the 2 runs that
 #           logged AP 0.9322 / 0.8844 in the original results.json, so the numbers can be compared).
-#   all     the full grid: 4 folds x 3 seeds x 8 arms = 96 runs. A run that already has a
-#           results.inference.json is skipped, so a partial batch can be resubmitted safely.
+#   all     the full grid: 4 folds x 3 seeds x 8 arms = 96 runs. A run is skipped when its
+#           results.inference.json is non-empty and newer than best.pt (a finished re-score).
+#
+# --submit refuses to run while jobs named sfx-infer-* of yours are still pending or running,
+# so a batch cannot be submitted twice; resubmit after the queued jobs have finished. If sbatch
+# fails part-way, the script stops and says how many jobs were submitted; they are in the manifest.
 #
 # Why sbatch runs under `env -i`: jobs submitted with --export=ALL inherit the submitting shell's
 # environment. From a shell with the sfx-hitfinder environment already active (for example a
@@ -45,6 +49,11 @@ if [[ $# -gt 0 ]]; then echo "Error: unexpected argument '$1'." >&2; exit 1; fi
 REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "${REPO}"
 SBATCH="$(command -v sbatch)" || { echo "Error: sbatch not found on PATH." >&2; exit 1; }
+USER_NAME="${USER:-$(id -un)}"
+HOME_DIR="${HOME:-$(cd ~ && pwd)}"
+# What sbatch runs under (see "Why sbatch runs under env -i" above); the dry run prints it too.
+CLEAN_ENV=(env -i HOME="${HOME_DIR}" USER="${USER_NAME}" LOGNAME="${USER_NAME}"
+           PATH=/usr/local/bin:/usr/bin:/bin)
 
 # Evaluation only, so far shorter than the training jobs' 24 h (ResNet18) and 96 h (ViT).
 TIME_LIMIT=06:00:00
@@ -69,11 +78,20 @@ else
     FOLDS=(1 2 3 4); SEEDS=(42 43 44); WANTED=""
 fi
 
+if (( SUBMIT )); then
+    queued="$(squeue -u "${USER_NAME}" -h -o '%j' 2>/dev/null | grep -c '^sfx-infer-' || true)"
+    if (( queued > 0 )); then
+        echo "Error: ${queued} job(s) named sfx-infer-* are still pending or running for ${USER_NAME};" \
+             "wait for them (or scancel them) before submitting again." >&2
+        exit 1
+    fi
+fi
+
 # A manifest of what was submitted, so the jobs can be matched to their run folders afterwards.
 MANIFEST="logs/inference_grid_${MODE}_$(date +%Y%m%d-%H%M%S).txt"
 if (( SUBMIT )); then mkdir -p logs; : > "${MANIFEST}"; fi
 
-n=0; skipped=0; missing=0
+n=0; skipped=0; missing=0; submitted=0
 for fold in "${FOLDS[@]}"; do
     for seed in "${SEEDS[@]}"; do
         for spec in "${ARMS[@]}"; do
@@ -84,8 +102,13 @@ for fold in "${FOLDS[@]}"; do
             if [[ ! -f "${dir}/best.pt" || ! -f "${dir}/results.json" ]]; then
                 echo "MISSING best.pt or results.json: ${dir}" >&2; missing=$((missing + 1)); continue
             fi
-            if [[ -e "${dir}/results.inference.json" ]]; then
-                echo "skip (results.inference.json exists): ${dir}"; skipped=$((skipped + 1)); continue
+            inf="${dir}/results.inference.json"
+            if [[ -s "${inf}" && "${inf}" -nt "${dir}/best.pt" ]]; then
+                echo "skip (results.inference.json is newer than best.pt): ${dir}"
+                skipped=$((skipped + 1)); continue
+            fi
+            if [[ -e "${inf}" ]]; then
+                echo "note: ${inf} is empty or older than best.pt; re-scoring ${dir}" >&2
             fi
             if [[ "${script}" == *asymmetric* ]]; then
                 args=("${fold}" resnet18-asymmetric-v2)
@@ -98,11 +121,15 @@ for fold in "${FOLDS[@]}"; do
                  "${script}" "${args[@]}" ${extra})
             n=$((n + 1))
             if (( SUBMIT )); then
-                jid="$(env -i HOME="${HOME}" USER="${USER}" LOGNAME="${USER}" \
-                    PATH=/usr/local/bin:/usr/bin:/bin "${cmd[@]}")"
+                if ! jid="$("${CLEAN_ENV[@]}" "${cmd[@]}")" || [[ -z "${jid}" ]]; then
+                    echo "Error: sbatch failed or returned no job id for ${dir}; ${submitted} job(s)" \
+                         "were submitted before it, listed in ${MANIFEST}." >&2
+                    exit 1
+                fi
+                submitted=$((submitted + 1))
                 echo "${jid} ${dir}" | tee -a "${MANIFEST}"
             else
-                echo "${cmd[*]}"
+                printf '%q ' "${CLEAN_ENV[@]}" "${cmd[@]}"; echo
             fi
         done
     done
