@@ -253,6 +253,7 @@ def test_submit_sends_nothing_when_a_run_is_missing(layout):
     # the dry run still lists the commands of the runs that are there
     dry = _run(layout, "pilot")
     assert dry.returncode == 1 and len(_job_lines(dry.stdout)) == 1
+    assert "--submit would refuse" in dry.stdout and "Add --submit" not in dry.stdout
 
 
 def test_a_failing_sbatch_stops_and_says_how_many_were_submitted(layout):

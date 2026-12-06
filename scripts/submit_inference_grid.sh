@@ -9,7 +9,7 @@
 # Usage (from a terminal, any directory):
 #   bash scripts/submit_inference_grid.sh pilot             # dry run: print the 2 pilot commands
 #   bash scripts/submit_inference_grid.sh pilot --submit    # submit them
-#   bash scripts/submit_inference_grid.sh all               # dry run: print every missing job
+#   bash scripts/submit_inference_grid.sh all               # dry run: print every job still to do
 #   bash scripts/submit_inference_grid.sh all --submit      # submit them (skips finished ones)
 #   bash scripts/submit_inference_grid.sh --help
 #
@@ -170,6 +170,8 @@ echo "---"
 echo "jobs: ${n}  skipped: ${skipped}  missing inputs: ${missing}"
 if (( SUBMIT )); then
     echo "job ids and run folders: ${MANIFEST}"
+elif (( missing > 0 )); then
+    echo "dry run: nothing submitted. --submit would refuse until the missing runs above are fixed."
 else
     echo "dry run: nothing submitted. Add --submit to submit."
 fi
