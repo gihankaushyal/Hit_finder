@@ -1,6 +1,6 @@
 # Testing Guide
 
-1356 tests across 44 test files (counted with `pytest tests/ --collect-only -q` on 2026-12-05). Test counts per file are in the map below.
+1358 tests across 44 test files (counted with `pytest tests/ --collect-only -q` on 2026-12-05). Test counts per file are in the map below.
 
 ## Running Tests
 
@@ -83,7 +83,7 @@ pytest tests/ -v
 | `test_guard_hook.py` | 252 | `.claude/hooks/guard_destructive.py`: the PreToolUse Bash guard, with deny / ask / allow tables (secrets reads and key printing, force-push, `git add -f` of local-only files, recursive `rm`, destructive git, branch switch in the main checkout, `scancel`, the `gh pr create` gate on a `ready` report) and the CLI's JSON output, including failing to `ask` when the hook itself errors | `StubCtx`, `action()`, `_run_hook()` |
 | `test_checkpoint_io.py` | 3 | `src/training/checkpoint_io.py`: atomic write leaves no tmp; a write that dies mid-save keeps the previous file; save, fsync, then rename, in that order | — |
 | `test_diagnose_crop_shortcut.py` | 5 | `pair_metrics` of `scripts/diagnose_crop_shortcut.py`: AP and AUC of separable scores, an empty group gives None, a NaN or infinite score gives None and a warning on stderr | `np.array` fixtures |
-| `test_submit_inference_grid.py` | 16 | `scripts/submit_inference_grid.sh` in a temporary repo with fake checkpoints and a fake `sbatch` and `squeue`: `--help` and unknown modes, the pilot dry run (the two commands as run, under `env -i`, nothing submitted), `--submit` calling `sbatch` without the caller's `CONDA_PREFIX` / `PYTHONPATH` and writing the manifest, `USER` unset, refusal while an earlier batch is queued, skipping a finished result but re-scoring an empty or stale one, a failing `sbatch` and an empty job id, a missing `best.pt`, all 8 arms (config, run suffix, `--linear-probe`, 12 jobs each) against independently written run names, the ResNet18 jitter suffix coming from its config | fake `sbatch`, `squeue`, `tmp_path` |
+| `test_submit_inference_grid.py` | 18 | `scripts/submit_inference_grid.sh` in a temporary repo with fake checkpoints and a fake `sbatch` and `squeue`: `--help` and unknown modes, the pilot dry run (the two commands as run, under `env -i`, nothing submitted), `--submit` calling `sbatch` without the caller's `CONDA_PREFIX` / `PYTHONPATH` and writing the manifest, `USER` unset, refusal while an earlier batch is queued or when `squeue` fails or is missing, skipping a finished result but re-scoring an empty or stale one, a failing `sbatch` and an empty job id, a missing `best.pt`, all 8 arms (config, run suffix, `--linear-probe`, 12 jobs each) against independently written run names, the ResNet18 jitter suffix coming from its config | fake `sbatch`, `squeue`, `tmp_path` |
 
 Some files test behaviour that spans modules or scripts rather than mirroring one `src/` module (the run-lifecycle, orchestrator and submit-script tests).
 

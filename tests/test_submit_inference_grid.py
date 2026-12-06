@@ -69,7 +69,12 @@ def layout(tmp_path):
         f'if [ -e "{empty}" ]; then exit 0; fi\n'
         "echo 4242\n"
     )
-    (bindir / "squeue").write_text(f'#!/bin/bash\ncat "{queue}" 2>/dev/null || true\n')
+    (bindir / "squeue").write_text(
+        "#!/bin/bash\n"
+        f'if [ -e "{tmp_path / "squeue_fails"}" ]; then\n'
+        '  echo "squeue: error: Unable to contact slurm controller" >&2; exit 1\nfi\n'
+        f'cat "{queue}" 2>/dev/null || true\n'
+    )
     for f in bindir.iterdir():
         f.chmod(0o755)
     return tmp_path
@@ -175,6 +180,24 @@ def test_submit_is_refused_while_an_earlier_batch_is_queued(layout):
     assert not (layout / "sbatch_calls.log").exists()  # nothing submitted twice
     assert not (layout / "logs").exists()
     assert _run(layout, "pilot").returncode == 0  # a dry run is not blocked
+
+
+def test_submit_stops_when_squeue_fails(layout):
+    (layout / "squeue_fails").touch()
+    out = _run(layout, "pilot", "--submit")
+    assert out.returncode == 1
+    assert "squeue failed" in out.stderr and "Unable to contact" in out.stderr
+    assert not (layout / "sbatch_calls.log").exists()  # the guard fails closed
+    assert _run(layout, "pilot").returncode == 0  # a dry run does not need squeue
+
+
+def test_submit_stops_when_squeue_is_missing(layout):
+    if shutil.which("squeue", path="/usr/bin:/bin"):
+        pytest.skip("a real squeue is installed in /usr/bin or /bin")
+    (layout / "bin" / "squeue").unlink()
+    out = _run(layout, "pilot", "--submit")
+    assert out.returncode == 1 and "squeue not found" in out.stderr
+    assert not (layout / "sbatch_calls.log").exists()
 
 
 def test_a_finished_inference_result_is_skipped(layout):

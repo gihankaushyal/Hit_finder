@@ -79,7 +79,16 @@ else
 fi
 
 if (( SUBMIT )); then
-    queued="$(squeue -u "${USER_NAME}" -h -o '%j' 2>/dev/null | grep -c '^sfx-infer-' || true)"
+    # Fail closed: without a working squeue the check cannot be made, so nothing is submitted.
+    if ! command -v squeue >/dev/null 2>&1; then
+        echo "Error: squeue not found, cannot check for queued sfx-infer-* jobs; not submitting." >&2
+        exit 1
+    fi
+    if ! queue="$(squeue -u "${USER_NAME}" -h -o '%j')"; then
+        echo "Error: squeue failed, cannot check for queued sfx-infer-* jobs; not submitting." >&2
+        exit 1
+    fi
+    queued="$(printf '%s\n' "${queue}" | grep -c '^sfx-infer-' || true)"
     if (( queued > 0 )); then
         echo "Error: ${queued} job(s) named sfx-infer-* are still pending or running for ${USER_NAME};" \
              "wait for them (or scancel them) before submitting again." >&2
