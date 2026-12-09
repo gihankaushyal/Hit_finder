@@ -76,7 +76,11 @@ Unsure → full.
    `src/preprocessing/`: read `.claude/skills/pipeline-check/SKILL.md` and run its
    commands (Claude cannot invoke that skill directly). Any change to normalisation or
    feature scaling carries a note with file:line, tensor shape and dtype before and
-   after.
+   after. If the change is a hook (`.claude/hooks/`, a hook entry in `settings.json`):
+   take the test input from the documented payload, or from one captured from a real
+   call, not from what the script reads; and after merging, watch it fire on one real
+   event (a commit, a tool call) before calling it done. Hook tests that copy the hook's
+   own assumption pass while the hook does nothing.
 6. **Commit. Gate.** The review report names a commit, so commit before the review.
 7. **Review.** Run `/sfx-evaluate code`. Also run `/sfx-security diff` if a shell
    script, a SLURM script, secrets handling, a hook or a dependency file changed. Fix

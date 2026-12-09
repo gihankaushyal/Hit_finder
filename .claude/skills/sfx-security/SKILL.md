@@ -74,6 +74,30 @@ mode with nothing to diff, give the agent the stage, cleanup and submit scripts 
   `Read(./.secrets/**)`; the guard hook is still registered under `PreToolUse`.
 - **Hooks.** For each hook in project and user settings: the event, the command, and
   whether the file it runs is tracked in this repo.
+- **Hook liveness.** A hook can be registered and still do nothing: `on-git-commit.sh`
+  read a field Claude Code does not send and was dead for about three weeks, with every
+  test green. Simulated input cannot show this; a real event can. Read what the hook
+  last wrote:
+  ```bash
+  MAIN="$(git worktree list --porcelain | sed -n '1s/^worktree //p')"
+  P="$HOME/.claude/projects/$(printf '%s' "$MAIN" | sed 's|[^A-Za-z0-9]|-|g')"
+  grep -h '^## Commit note' "$P"/memory/*.md | sed -E 's/^## Commit note ([^ ]+) .*/\1/' | sort | tail -1
+  git -C "$P/doc-backup" log -1 --format='%h %s'
+  [ -f "$P/doc-backup.FAILED" ] && cat "$P/doc-backup.FAILED" || echo "no failure marker"
+  ```
+  Then compare the newest note with the newest commit made in this repo from this
+  machine. A note that is days older than the last local commit, no note at all, or a
+  failure marker means the hook is dead or failing. With the user's approval (**gate**:
+  it makes a commit), settle it with a real event: make one empty commit in a scratch
+  worktree and see the note appear within a few seconds, naming that branch, then delete
+  the scratch worktree and branch (never pushed):
+  ```bash
+  git worktree add ../Hit_finder-wt/scratch-hook-check -b scratch-hook-check "$PHASE"
+  git -C ../Hit_finder-wt/scratch-hook-check commit --allow-empty -m "chore: hook liveness check (never pushed)"
+  ```
+  The branch name must match no archive pattern (`ssl`, `phase-05`, `lodo`, `asymmetric`,
+  `phase-04`, `gpu`, `hitfinder`, `resonet`, `cxi`), so the note lands in
+  `project_phase_status.md`. Remove with `git worktree remove` and `git branch -D`.
 - **MCP servers.** `claude mcp list`: each server, whether it connects, and where its
   token is stored (a file path, never the token).
 - **Plugins.** From `~/.claude/plugins/installed_plugins.json` and

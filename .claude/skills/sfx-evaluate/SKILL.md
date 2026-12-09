@@ -50,6 +50,12 @@ Question: is this branch ready for a PR into `$PHASE`?
    the main checkout, with its gitignored `wandb/`, `checkpoints/` and untracked
    folders, can show a few more than a worktree or CI. Compare a count with an earlier
    one only when both were measured in the same kind of tree.
+   If a hook changed (`.claude/hooks/`, or a hook entry in `settings.json`): its tests
+   must build the input from the documented payload (for the Bash tool the PostToolUse
+   `tool_response` is `{stdout, stderr, interrupted, isImage}`) or from a payload
+   captured from a real call, never from what the script itself reads; and the report
+   says whether the hook was seen firing on a real event, or "not observed on a real
+   event". A hook whose tests copied its own assumption was dead for weeks while green.
 4. **Review panel.** Run the agents the tier lists, in parallel. Give each the checkout
    path, the range `<merge-base>..<HEAD>` and the tier. Low tier: review inline against
    `invariants.md`. If the permission classifier denies a launch, do not retry it and do
