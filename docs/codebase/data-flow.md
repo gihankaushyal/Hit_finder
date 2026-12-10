@@ -22,7 +22,7 @@ desc  = read_detector_description("compressed0.cxi")      # e.g. "AGIPD 1M", "EI
 
 The data key is found by trying `entry/data/data`, `…/detector_corrected/data`, `entry_1/data_1/data`, `entry_0000/instrument/Simulator/data` in order. Embedded hit labels are read with `read_embedded_labels(path, label_key="entry_1/labels/hit")`. Detector type always comes from the metadata description, never from the pixels.
 
-**Modify here if you want to:** support a new file format (CBF, NeXus, HDF5 variant) or add a new metadata key.
+**Modify here if you want to:** support a new file format (beyond `.img`, `.h5` and `.cxi`) or add a new metadata key.
 
 ---
 

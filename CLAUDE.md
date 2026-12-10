@@ -60,7 +60,7 @@ with how to check it, and the phase-boundary audit (constraint 9) compares the t
 
 ## Knowledge Graph
 
-Graph exists at `graphify-out/graph.json` (4178 nodes, 8495 edges, 282 communities — rebuilt 2026-12-08; run `graphify update .` after code changes).
+Graph exists at `graphify-out/graph.json` (4178 nodes, 8495 edges, 283 communities — rebuilt 2026-12-09; run `graphify update .` after code changes).
 
 ```bash
 graphify query "how does the preprocessing pipeline work"
@@ -169,14 +169,17 @@ sfx-hitfinder/
 ├── PLANNING.md                  # roadmap, open decisions, risks
 ├── SETUP.md                     # manual install steps (Reborn, SLURM modules)
 ├── environment.yml              # conda environment definition
+├── setup_env.sh                 # `source` it to set up and activate the sfx-hitfinder environment
+├── LICENSE
+├── .github/workflows/           # ci.yml (black --check, report-only ruff + mypy, pytest), dashboard.yml (dashboard/** only)
 ├── requirements-ci.txt          # CPU-only deps for GitHub Actions (no CUDA, no Reborn from PyPI)
 ├── pyproject.toml               # ruff + mypy configuration only (report-only checks); not a package definition
 ├── conftest.py                  # inserts project root into sys.path so tests import as `from src.*`
 │   (tests/conftest.py holds the shared fixtures: fake Jungfrau assembly, wandb_disabled, ...)
 ├── configs/                     # YAML config files for experiments
 │   ├── base.yaml
-│   ├── supervised/              # incl. resnet18_asymmetric{,_jitter}.yaml, resnet18_epix_cache_smoketest{,_crops4,_crops8}.yaml
-│   │                            # ssl/: mae_pretrain.yaml, mae_finetune.yaml, mae_finetune_careful.yaml (PR #156 recipe), mae_finetune_careful_diag.yaml, mae_finetune_jitter.yaml, mae_finetune_careful_jitter.yaml (PR #157 positive jitter, opt-in)
+│   ├── supervised/              # incl. resnet18.yaml, resnet18_resonet.yaml, resnet50.yaml, resnet18_asymmetric{,_jitter,_inframe,_jitteronly}.yaml (Stage 2 crop arms: -inframe = crop_within_frame only, -jitteronly = positive_jitter only), resnet18_epix_smoketest.yaml, resnet18_epix_cache_smoketest{,_crops4,_crops8}.yaml
+│   │                            # ssl/: mae_pretrain.yaml, mae_finetune.yaml, mae_finetune_careful.yaml (PR #156 recipe), mae_finetune_careful_diag.yaml, mae_finetune_jitter.yaml, mae_finetune_careful_jitter.yaml (PR #157 positive jitter, opt-in), mae_finetune_{inframe,jitteronly}.yaml and mae_finetune_careful_{inframe,jitteronly}.yaml (Stage 2 crop arms)
 │   └── ssl/
 ├── src/
 │   ├── preprocessing/           # Reborn wrappers, GCN, LCN
@@ -219,7 +222,8 @@ sfx-hitfinder/
 │   ├── utils/
 │   │   └── config.py            # load_config(): YAML deep-merge (model values win over base.yaml); DEFAULT_SEED=42, SEED_LIMIT, seed_arg() (argparse validator), apply_seed_override() for the --seed flag
 │   └── evaluation/
-│       ├── metrics.py           # average_precision, auc_roc, f1_at_optimal_threshold
+│       ├── metrics.py           # average_precision, auc_roc, f1_at_optimal_threshold, recall_at_fpr(s)
+│       ├── metric_keys.py       # result-file key names for the recall-at-fixed-FPR metrics
 │       └── benchmark.py         # run_patch_agg: patch-grid inference + vote/max aggregation
 ├── scripts/                     # SLURM job submission + utility scripts
 │   ├── templates/slurm_gpu_job.sh     # canonical SLURM template (grp_cxfel / h100 / scg020)
@@ -227,7 +231,7 @@ sfx-hitfinder/
 │   ├── run_pipeline_debug.py
 │   ├── build_frame_cache.py     # builds the on-disk frame cache (read→assemble→hitfinder→GCN, once per frame)
 │   ├── plan_cache_staging.py    # computes per-fold NVMe staging plan for the frame cache
-│   ├── stage_frame_cache.sh     # rsyncs a fold's cache entries to local NVMe (parallelized via xargs -P 8)
+│   ├── stage_frame_cache.sh     # copies (cp -r) a fold's cache entries to local NVMe (parallelized via xargs -P 8)
 │   ├── plot_hit_frac.py         # wandb.Api()-based plot of realized vs configured hit_frac
 │   ├── stage_ssl_data.sh, cleanup_ssl_stage.sh   # stage/cleanup CXI files on local NVMe for SSL pretraining
 │   ├── submit_asymmetric_lodo.sh, submit_all_lodo_folds.sh, submit_lodo_parallel.sh, submit_agipd_lodo.sh
@@ -238,6 +242,8 @@ sfx-hitfinder/
 │   ├── diagnose_crop_shortcut.py, submit_crop_shortcut_{diag,trial,epochs_diag,recipe_diag}.sh   # crop-shortcut diagnostic (position sweep, epoch snapshots, recipe arms)
 │   ├── submit_jitter_measurements.sh, measure_crop_stats.py, measure_padding_effect.py   # jitter crop-statistics and padding measurements (PR #157)
 │   ├── verify_eiger4m_geometry_match.py
+│   ├── submit_inference_grid.sh # re-scores finished runs with --inference-only (dry run by default; --submit sends the jobs)
+│   ├── recall_fpr_stability.py  # bootstrap spread of recall at fixed FPR (decides point estimate vs interval)
 │   ├── submit_ssl_pretrain.sh, submit_ssl_pretrain_all.sh   # MAE pretraining SLURM scripts (Phase 5; grp_cxfel / h100 / scg020)
 │   ├── submit_ssl_finetune.sh, submit_ssl_finetune_all.sh   # MAE fine-tune SLURM scripts (Phase 5)
 │   ├── env_check.sh
@@ -275,7 +281,9 @@ sfx-hitfinder/
 │   ├── test_collect_since.py, test_measure_crop_stats.py, test_measure_padding_effect.py
 │   ├── test_guard_hook.py       # PreToolUse guard hook: deny / ask / allow cases
 │   ├── test_checkpoint_io.py    # atomic checkpoint writes
-│   └── test_deprecated_scripts.py
+│   ├── test_deprecated_scripts.py
+│   ├── test_diagnose_crop_shortcut.py, test_recall_fpr_stability.py, test_submit_inference_grid.py, test_stage2_crop_configs.py
+│   └── test_backup_docs.py, test_on_git_commit_hook.py, test_settings_hooks.py   # the .claude hooks and settings
 ├── notebooks/                   # exploration only, never source of truth
 │   ├── lcn_ablation.ipynb              # Phase 3 LCN window ablation study
 │   ├── pipeline_debug.ipynb
@@ -298,7 +306,7 @@ sfx-hitfinder/
 │       └── mae_recon/           # MAE reconstruction quality renders (Phase 5)
 ├── .claude/                     # tracked Claude Code setup (settings.local.json stays local)
 │   ├── settings.json            # hooks + permissions.deny
-│   ├── hooks/                   # activate-env, session tail, on-git-commit, guard_destructive.py (PreToolUse Bash guard)
+│   ├── hooks/                   # activate-env, session tail (inject/write), on-git-commit, backup-docs.sh (local-only docs backup), guard_destructive.py (PreToolUse Bash guard)
 │   ├── agents/                  # slurm-log-analyzer, sfx-ml-reviewer, sfx-security-reviewer
 │   └── skills/                  # docs-refresh, progress-report, pipeline-check, slurm-job, sfx-feature, sfx-debug, sfx-security, sfx-evaluate; sfx-shared/ = shared references
 ├── dashboard/                   # local repo dashboard (TypeScript: Hono API + React/Vite); self-contained, not imported by src/ — see dashboard/README.md
@@ -441,7 +449,7 @@ bash scripts/submit_ssl_finetune_all.sh --run-name-prefix vits16-mae-v2 --pretra
 # Frame cache (Phase 5) — caches read→assemble→hitfinder→GCN so it runs once per frame, not once per epoch
 # opt-in via the `cache:` block in a run config (disabled by default in configs/base.yaml)
 python -m scripts.build_frame_cache --config configs/ssl/mae_pretrain.yaml --cache-root <path>
-sbatch scripts/stage_frame_cache.sh <fold_id>   # plans the fold (plan_cache_staging.py), then rsyncs its entries to local NVMe via xargs -P 8
+sbatch scripts/stage_frame_cache.sh <fold_id>   # plans the fold (plan_cache_staging.py), then copies its entries to local NVMe via xargs -P 8
 ```
 
 ---
