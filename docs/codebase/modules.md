@@ -25,7 +25,7 @@ Stateless functions. No class state. All functions are safe to call from multipl
 
 | File | Purpose | Key exports |
 |------|---------|-------------|
-| `io.py` | Read `.img` / `.h5` / `.cxi` frames and metadata | `read_frame()` ⚡, `read_embedded_labels()` ⚡, `read_detector_description()`, `count_frames()`, `read_image()` |
+| `io.py` | Read `.img` / `.h5` / `.cxi` frames and metadata (`read_image()` returns the stored array as is for 4-D production AGIPD files; use `read_frame()` for those) | `read_frame()` ⚡, `read_embedded_labels()` ⚡, `read_detector_description()`, `count_frames()`, `read_image()` |
 | `geometry.py` | Detector panel geometry and assembly. `DETECTOR_LOADERS` maps short names (`AGIPD`, `JUNGFRAU_4M`, `ePix10k`, `Eiger4M`, `EigerRESoNeT`) to Reborn geometry-list functions; `_DESC_LOADERS` does the same for CXI description strings (it has no `EigerRESoNeT` entry, so that name resolves by short name only) | `get_geometry(detector_desc)` ⚡, `get_assembler(detector_desc)`, `assemble_image()`, `load_pad_geometry(detector_type, detector_distance)`, `extract_panels_from_canvas()`, `jungfrau_8_pad_geometry_list()`, `eiger4m_64_pad_geometry_list()`, `eiger_resonet_pad_geometry_list()` |
 | `normalize.py` | Global (GCN) and local (LCN) contrast normalization | `gcn()` ⚡, `lcn()` ⚡, `lcn_torch()` (batched torch LCN used by `run_patch_agg`; must match the masked NumPy `lcn` within float32 tolerance) |
 | `augment.py` | Spatial augmentation and patch utilities | `pad_border()`, `random_rot90()`, `random_flip()`, `patch_grid()`, `random_cutout()` (defaults: 3 holes, `CUTOUT_HOLE_SIZE_DEFAULT=24`, `CUTOUT_AVOID_MARGIN_DEFAULT=8`, `CUTOUT_MAX_TRIES=20`) |
