@@ -1,6 +1,6 @@
 # Cross-Detector Leave-One-Detector-Out Benchmark Protocol
 
-**Version:** 2.5 — non-finite scores (2026-12-03); 2.4 — recall at fixed FPR and per-frame score files (2026-11-21); 2.3 Phase 5 update (2026-11-11); originally 1.0, Phase 1 finalization
+**Version:** 2.6 — doc corrections: which configs carry a `benchmark:` block (2026-12-09); 2.5 — non-finite scores (2026-12-03); 2.4 — recall at fixed FPR and per-frame score files (2026-11-21); 2.3 Phase 5 update (2026-11-11); originally 1.0, Phase 1 finalization
 **Original design:** `docs/superpowers/plans/2026-05-13-benchmark-protocol.md` (the design spec file is no longer in the repo)
 **Implementation:** `src/evaluation/benchmark.py` (splits, patch aggregation, metrics), `src/training/lodo.py` (fold loop, sessions), `src/training/inference_results.py` (result files)
 
@@ -213,7 +213,8 @@ Frames are scored by tiling, not by a single crop (`run_patch_agg` in
 
 `min_hit_patches` (default 3) is accepted and recorded in result files but is
 reserved: it does not currently change the frame score. The run configs
-(`configs/supervised/*.yaml`, `configs/ssl/mae_finetune.yaml`) set these in their
+(every `configs/supervised/*.yaml` except `resnet18.yaml` and `resnet50.yaml`, and every
+`configs/ssl/mae_finetune*.yaml`) set these in their
 `benchmark:` block (`aggregation: vote`, `min_hit_patches: 3`, `patch_stride: 224`);
 `configs/base.yaml` only holds the split settings there.
 

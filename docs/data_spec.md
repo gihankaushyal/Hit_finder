@@ -12,7 +12,7 @@ Detector formats, label conventions, and data paths on Sol.
 | `.cxi` | h5py | CXI (HDF5 schema) — same as .h5 |
 | `.img` | fabio | ADSC/MAR — already assembled; skip geometry step |
 
-All formats return a 2D float32 array `(H, W)` from `read_image()`. Multi-frame files are read one frame at a time with `read_frame(path, frame_idx)`; `count_frames(path)` gives the frame count.
+`read_image()` returns a 2D float32 array `(H, W)` for the `.img` files and for HDF5 files stored as `(N, H, W)` (it strips the frame axis only when the array is 3-D). The production AGIPD files are 4-D `(N, 16, 512, 128)`, so for them `read_image()` returns the whole 4-D array; use `read_frame(path, frame_idx)` there. Multi-frame files are read one frame at a time with `read_frame(path, frame_idx)`; `count_frames(path)` gives the frame count.
 
 ---
 
@@ -175,7 +175,7 @@ Probed against the single-detector development sample files (originally kept on 
 | Eiger4M      | Eiger4M.h5      | HDF5   | `entry/data/data`                                               | (N, 2167, 2070) |
 
 **Notes:**
-- All files store N frames with a leading batch dimension — `io.py` returns `data[0]` (first frame).
+- All files store N frames with a leading batch dimension — `io.py` returns `data[0]` (first frame) when the array is 3-D; a 4-D AGIPD array is returned whole (see `_read_hdf5_frame`).
 - AGIPD key updated 2026-05-22: original file (`entry_1/data_1/data`, shape N×5632×384) was replaced with a corrected file using `entry_1/instrument_1/detector_1/detector_corrected/data` (shape N×8192×128).
 - `io.py` tries keys in this priority order: `entry/data/data` → `entry_1/instrument_1/detector_1/detector_corrected/data` → `entry_1/data_1/data` → `entry_0000/instrument/Simulator/data`.
 - The JUNGFRAU file was renamed from `JUNFRAU.h5` to `Jungfrau.h5` when it was replaced.
