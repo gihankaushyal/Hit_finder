@@ -25,7 +25,7 @@ Stateless functions. No class state. All functions are safe to call from multipl
 
 | File | Purpose | Key exports |
 |------|---------|-------------|
-| `io.py` | Read CXI/HDF5/CBF frames and metadata | `read_frame()` ⚡, `read_embedded_labels()` ⚡, `read_detector_description()`, `count_frames()`, `read_image()` |
+| `io.py` | Read `.img` / `.h5` / `.cxi` frames and metadata (`read_image()` returns the stored array as is for 4-D production AGIPD files; use `read_frame()` for those) | `read_frame()` ⚡, `read_embedded_labels()` ⚡, `read_detector_description()`, `count_frames()`, `read_image()` |
 | `geometry.py` | Detector panel geometry and assembly. `DETECTOR_LOADERS` maps short names (`AGIPD`, `JUNGFRAU_4M`, `ePix10k`, `Eiger4M`, `EigerRESoNeT`) to Reborn geometry-list functions; `_DESC_LOADERS` does the same for CXI description strings (it has no `EigerRESoNeT` entry, so that name resolves by short name only) | `get_geometry(detector_desc)` ⚡, `get_assembler(detector_desc)`, `assemble_image()`, `load_pad_geometry(detector_type, detector_distance)`, `extract_panels_from_canvas()`, `jungfrau_8_pad_geometry_list()`, `eiger4m_64_pad_geometry_list()`, `eiger_resonet_pad_geometry_list()` |
 | `normalize.py` | Global (GCN) and local (LCN) contrast normalization | `gcn()` ⚡, `lcn()` ⚡, `lcn_torch()` (batched torch LCN used by `run_patch_agg`; must match the masked NumPy `lcn` within float32 tolerance) |
 | `augment.py` | Spatial augmentation and patch utilities | `pad_border()`, `random_rot90()`, `random_flip()`, `patch_grid()`, `random_cutout()` (defaults: 3 holes, `CUTOUT_HOLE_SIZE_DEFAULT=24`, `CUTOUT_AVOID_MARGIN_DEFAULT=8`, `CUTOUT_MAX_TRIES=20`) |
@@ -60,7 +60,7 @@ class Hitfinder(Protocol):
 **Multiprocessing note:** PF8 and NumPy backends are fork-safe. GPU backend requires `num_workers=0` (CUDA/OpenCL context is not fork-safe). The guard is an `isinstance(hitfinder, GPUHitfinder)` check in `asymmetric_loader()` and `ssl_crop_loader()`, so a new hitfinder that holds a GPU context is not protected unless it handles this itself.
 
 **Imports from:** `reborn`, `pyFAI`, `pyopencl` (gpu backends only)
-**Imported by:** `src/data/dataset.py` and `src/data/dataloader.py` (the `Hitfinder` type from `hitfinders.base`), `src/training/lodo.py` (`Hitfinder` type), `get_hitfinder()` callers `src/training/train_asymmetric.py`, `train_ssl_pretrain.py`, `train_ssl_finetune.py`, `scripts/build_frame_cache.py` and `scripts/diagnose_crop_shortcut.py`; `gpu.GPUHitfinder` is also imported by `src/data/dataloader.py` (the `num_workers=0` guard) and `scripts/run_pipeline_debug.py`
+**Imported by:** `src/data/dataset.py` and `src/data/dataloader.py` (the `Hitfinder` type from `hitfinders.base`), `src/training/lodo.py` (`Hitfinder` type), `get_hitfinder()` callers `src/training/train_asymmetric.py`, `train_ssl_pretrain.py`, `train_ssl_finetune.py`, `scripts/build_frame_cache.py`, `scripts/diagnose_crop_shortcut.py` and `scripts/measure_crop_stats.py`; `gpu.GPUHitfinder` is also imported by `src/data/dataloader.py` (the `num_workers=0` guard) and `scripts/run_pipeline_debug.py`
 
 ---
 
@@ -158,7 +158,7 @@ def run_patch_agg(model, session_map, session_ids, label_key="entry_1/labels/hit
 Returns `{"ap": float, "auc_roc": float, "f1": float, "threshold": float}`. `min_hit_patches` is accepted and recorded in the result files but reserved: it does not change the score; the vote score is `hit_count / n_patches` with a patch counted as a hit above 0.5. `f1` / `threshold` are the optimum on the evaluated frames. With `return_breakdown=True` (set by `training.log_val_breakdown`) the dict also carries `pos_zero_vote_frac`, `neg_any_vote_frac`, `ap_max`, `auc_max`, `ap_vote_tieaware`, `auc_vote_tieaware`, `pos_vote_mean` and `neg_max_mean`, computed by the private `_tie_aware_ap`, `_tie_aware_auc` and `_breakdown_metrics`. With `return_test_metrics=True` (the two test evaluations in `lodo.py`) it carries the eight `RECALL_FPR_KEYS` (`_recall_metrics`; a score with NaN or infinite values gets NaN keys and a warning, while `recall_at_fprs` itself raises) and a `scores` entry with the per-frame labels, vote and max-tile scores and session ids, which `lodo.py` writes to `scores.npz`.
 
 **Imports from:** `src/preprocessing/{geometry,io,pipeline}`, `src/evaluation/metrics`, `src/data/frame_cache`
-**Imported by:** `src/training/lodo.py`, `src/training/train_asymmetric.py`, `src/training/train_ssl_finetune.py`, `src/training/train_ssl_pretrain.py` (`build_lodo_folds`), and `scripts/{plan_cache_staging,diagnose_crop_shortcut,visualize_mae_recon}.py`. (`scripts/aggregate_lodo_results.py` reads `results.json` files and does not import `benchmark`.)
+**Imported by:** `src/training/lodo.py`, `src/training/train_asymmetric.py`, `src/training/train_ssl_finetune.py`, `src/training/train_ssl_pretrain.py` (`build_lodo_folds`), and `scripts/{plan_cache_staging,diagnose_crop_shortcut,visualize_mae_recon,measure_padding_effect,measure_crop_stats}.py`. (`scripts/aggregate_lodo_results.py` reads `results.json` files and does not import `benchmark`.)
 
 ---
 

@@ -1,6 +1,6 @@
 # Testing Guide
 
-1360 tests across 44 test files (counted with `pytest tests/ --collect-only -q` on 2026-12-05). Test counts per file are in the map below.
+1360 tests across 44 test files (counted with `pytest tests/ --collect-only -q` on 2026-12-09). Test counts per file are in the map below.
 
 ## Running Tests
 
@@ -27,7 +27,8 @@ There is no pytest configuration file and **no custom markers** — the only mar
 1. `apt-get install libgl1 libglib2.0-0` (system libraries for the Qt/plotting dependencies); a `concurrency` group cancels a superseded run on the same ref
 2. `pip install -r requirements-ci.txt` — CPU-only torch/torchvision, h5py, numpy, pyyaml, timm, wandb, fabio, black, pytest, PyQt5, pyqtgraph, scipy, matplotlib, scikit-image, pyFAI, and Reborn from the `gihan` branch of the Kirian Lab GitLab repo
 3. `black --check src/ tests/`
-4. `pytest tests/ -v`
+4. `ruff check . --output-format=github` and `mypy`, both report-only (`continue-on-error: true`, config in `pyproject.toml`): findings never fail the job
+5. `pytest tests/ -v`
 
 So **run `black src/ tests/` before pushing** or CI fails before the tests start. A separate workflow, `.github/workflows/dashboard.yml`, runs only for changes under `dashboard/**` (or to the workflow file itself) on pushes to `main` and `phase-NN` and on pull requests to `main` and `phase-**`: Node 24, then `npm ci`, `npm run typecheck`, `npm test` and `npm run build` in `dashboard/`. The dashboard has its own suites (vitest via `npm test`, Playwright end-to-end tests run locally with `npm run e2e`); the Python suite does not depend on it.
 
@@ -52,7 +53,7 @@ pytest tests/ -v
 | `test_preprocessing.py` | 48 | Integration: full preprocessing from raw frame to patch | synthetic CXI |
 | `test_hitfinders.py` | 23 | All hitfinder backends + `get_hitfinder()` factory + MockHitfinder | `MockHitfinder` |
 | `test_dataset.py` | 14 | `UnlabeledDataset`, `MultiFrameCXIDataset` (deprecated), loaders | synthetic CXI + `MockHitfinder` |
-| `test_asymmetric_dataset.py` | 41 | `AsymmetricCXIDataset`: centroid crops, miss crops, peak-aware cutout, `crops_per_frame`, epoch-varying crops, positive jitter | `MockHitfinder` |
+| `test_asymmetric_dataset.py` | 45 | `AsymmetricCXIDataset`: centroid crops, miss crops, peak-aware cutout, `crops_per_frame`, epoch-varying crops, positive jitter | `MockHitfinder` |
 | `test_frame_cache.py` | 45 | `_compute_gcn_frame` / `_load_gcn_frame` split, manifest staleness, two-tier resolution, cache-from-config, LODO wiring, bit-exactness gate (skipped without a real cache) | synthetic CXI fixture |
 | `test_models.py` | 4 | `build_supervised_model()` for resnet18/50 | `torch.zeros()` |
 | `test_train_supervised.py` | 3 | `train_one_epoch()`: loss decreases, returns metrics dict | small synthetic loader |
@@ -62,10 +63,10 @@ pytest tests/ -v
 | `test_wandb_identity.py` | 35 | W&B run id file, rotation (`-o2`, `-o3`), `overridden` tagging | faked `wandb` |
 | `test_wandb_isolation.py` | 3 | No test may reach W&B by accident (`wandb_enabled()` creates a process-wide singleton) | — |
 | `test_training_block.py` | 47 | `results.json` `training` block (`configured_epochs`, `last_epoch`, `best_epoch`, `early_stopped`) driven by scripted validation F1 scores; `last.pt` resume (continues after the last epoch, keeps best F1 and the patience count, loads its weights and optimizer state, legacy `best.pt`-only dirs, a larger patience continues a stopped run, a newer `best.pt` is resumed from with its weights and optimizer state and its epoch logged to W&B, the NaN fallback `best.pt` is not, a `last.pt` missing a key is refused even with a newer `best.pt`, an older `best.pt` is only memory-mapped, checkpoints load on the CPU for evaluation too), `epoch<N>.pt` saved before `best.pt` and `last.pt`, checkpoint written before the W&B log, a resume logs its first epoch, `restored_epoch` passed to `wandb_id_for_training`, override deletes `last.pt`, `*.tmp` and the score files; the test blocks carry recall at fixed FPR, `scores.npz` is written, and recall is logged for the test only, not per validation epoch | tiny fake fold |
-| `test_inference_only.py` | 67 | `--inference-only`: result helpers, the `_train_fold` inference path (`scores.npz` with `results.json`, `scores.inference.npz` with the side file, scores written before results, the aggregation stored, vote or max), CLI wiring | faked `wandb`; the training loader raises if built |
+| `test_inference_only.py` | 73 | `--inference-only`: result helpers, the `_train_fold` inference path (`scores.npz` with `results.json`, `scores.inference.npz` with the side file, scores written before results, the aggregation stored, vote or max), CLI wiring | faked `wandb`; the training loader raises if built |
 | `test_orchestrator_inference.py` | 30 | Orchestrator scripts' `inference` answer, run against a stub `sbatch` | temp dir with fake `sbatch` on `PATH` |
 | `test_ssl_dataset.py` | 13 | `SSLPretrainCXIDataset` — random valid-region crops for MAE pretraining | synthetic CXI + valid-pixel mask |
-| `test_ssl_model.py` | 44 | `src/models/ssl.py` — MAE ViT-S/16 builder, masking, pixel MSE loss | `torch.zeros()` |
+| `test_ssl_model.py` | 52 | `src/models/ssl.py` — MAE ViT-S/16 builder, masking, pixel MSE loss | `torch.zeros()` |
 | `test_train_ssl.py` | 45 | SSL pretraining and fine-tuning loops (CPU smoke test, `MockHitfinder`; resume loads `last.pt` on the CPU) | small synthetic loader |
 | `test_ssl_main_requeue.py` | 6 | A requeued SSL launch through the real `main()` entry points | tmp run dir |
 | `test_submit_script_parity.py` | 10 | The bash copies of the run-name prefix regexes and the seed lookup in the SSL submit scripts match `run_naming.py` and `load_config()`; the seed block is identical across the orchestrators and logs are created after the seed check | — |
@@ -78,12 +79,16 @@ pytest tests/ -v
 | `test_config.py` | 11 | `load_config()`: base merge, model values win, missing file; the seed helpers (`seed_arg`, `apply_seed_override`) | tmp YAML files |
 | `test_seed_override_wiring.py` | 30 | `--seed` end to end: `seed_arg` bounds, `apply_seed_override`, the legacy seed-42 sampling stream vs `SeedSequence` for other seeds (no cross-seed aliasing), the required loader `seed` (`TypeError`), orchestrators refusing a leaked `TRAIN_SEED`, usage-error exit 2, atomic `save_split_artifact` | stub `sbatch` / `module` / `python` / `sinfo` / `squeue` on `PATH` |
 | `test_collect_since.py` | 18 | `.claude/skills/progress-report/scripts/collect_since.py`: the read-only helpers of the digest script (date-window selection of progress-note sections and the PR/commit digest) | inline sample notes |
-| `test_measure_crop_stats.py` | 2 | `scripts/measure_crop_stats.py` jitter-mode statistics | — |
+| `test_measure_crop_stats.py` | 8 | `scripts/measure_crop_stats.py` jitter-mode statistics | — |
 | `test_measure_padding_effect.py` | 4 | `scripts/measure_padding_effect.py` gap-heavy tile exclusion | — |
 | `test_guard_hook.py` | 252 | `.claude/hooks/guard_destructive.py`: the PreToolUse Bash guard, with deny / ask / allow tables (secrets reads and key printing, force-push, `git add -f` of local-only files, recursive `rm`, destructive git, branch switch in the main checkout, `scancel`, the `gh pr create` gate on a `ready` report) and the CLI's JSON output, including failing to `ask` when the hook itself errors | `StubCtx`, `action()`, `_run_hook()` |
 | `test_checkpoint_io.py` | 3 | `src/training/checkpoint_io.py`: atomic write leaves no tmp; a write that dies mid-save keeps the previous file; save, fsync, then rename, in that order | — |
 | `test_diagnose_crop_shortcut.py` | 5 | `pair_metrics` of `scripts/diagnose_crop_shortcut.py`: AP and AUC of separable scores, an empty group gives None, a NaN or infinite score gives None and a warning on stderr | `np.array` fixtures |
 | `test_submit_inference_grid.py` | 20 | `scripts/submit_inference_grid.sh` in a temporary repo with fake checkpoints and a fake `sbatch` and `squeue`: `--help` and unknown modes, the pilot dry run (the two commands as run, under `env -i`, nothing submitted), `--submit` calling `sbatch` without the caller's `CONDA_PREFIX` / `PYTHONPATH` and writing the manifest, `USER` unset, refusal while an earlier batch is queued or when `squeue` fails or is missing, skipping a finished result but re-scoring an empty, stale or scores-less one, `--submit` sending nothing when a run is missing, a failing `sbatch` and an empty job id, a missing `best.pt`, all 8 arms (config, run suffix, `--linear-probe`, 12 jobs each) against independently written run names, the ResNet18 jitter suffix coming from its config | fake `sbatch`, `squeue`, `tmp_path` |
+| `test_backup_docs.py` | 19 | `.claude/hooks/backup-docs.sh`: copies the local-only docs into a git repo outside the checkout | temp dirs, real `git` |
+| `test_on_git_commit_hook.py` | 36 | `.claude/hooks/on-git-commit.sh` fires on the payload Claude Code really sends for Bash (`tool_response` carries `stdout`, not `output`) | JSON payloads built from the documented shape |
+| `test_settings_hooks.py` | 53 | The project hooks in `.claude/settings.json` (the graphify hint stays quiet) | `.claude/settings.json` |
+| `test_stage2_crop_configs.py` | 14 | Stage 2 crop-arm configs (`-inframe`, `-jitteronly`) differ from their full-jitter parent only in `positive_jitter`, `crop_within_frame` and the run suffix; `check_crop_options` accepts them | `configs/**/*.yaml` |
 
 Some files test behaviour that spans modules or scripts rather than mirroring one `src/` module (the run-lifecycle, orchestrator and submit-script tests).
 
