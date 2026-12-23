@@ -1,6 +1,6 @@
 # Testing Guide
 
-1360 tests across 44 test files (counted with `pytest tests/ --collect-only -q` on 2026-12-09). Test counts per file are in the map below.
+1360 tests across 44 test files (counted with `pytest tests/ --collect-only -q` on 2026-12-23; a full run on that date gave 1352 passed and 8 skipped). Test counts per file are in the map below.
 
 ## Running Tests
 
@@ -25,7 +25,7 @@ There is no pytest configuration file and **no custom markers** — the only mar
 `.github/workflows/ci.yml` runs on pushes to `main` and `phase-NN` branches and on pull requests to `main` and `phase-**`, on Python 3.11 with `ubuntu-latest`:
 
 1. `apt-get install libgl1 libglib2.0-0` (system libraries for the Qt/plotting dependencies); a `concurrency` group cancels a superseded run on the same ref
-2. `pip install -r requirements-ci.txt` — CPU-only torch/torchvision, h5py, numpy, pyyaml, timm, wandb, fabio, black, pytest, PyQt5, pyqtgraph, scipy, matplotlib, scikit-image, pyFAI, and Reborn from the `gihan` branch of the Kirian Lab GitLab repo
+2. `pip install -r requirements-ci.txt` — CPU-only torch/torchvision, h5py, numpy, pyyaml, timm, wandb, fabio, black, pytest, ruff, mypy, PyQt5, pyqtgraph, scipy, matplotlib, scikit-image, pyFAI, and Reborn from the `gihan` branch of the Kirian Lab GitLab repo
 3. `black --check src/ tests/`
 4. `ruff check . --output-format=github` and `mypy`, both report-only (`continue-on-error: true`, config in `pyproject.toml`): findings never fail the job
 5. `pytest tests/ -v`
@@ -79,7 +79,7 @@ pytest tests/ -v
 | `test_config.py` | 11 | `load_config()`: base merge, model values win, missing file; the seed helpers (`seed_arg`, `apply_seed_override`) | tmp YAML files |
 | `test_seed_override_wiring.py` | 30 | `--seed` end to end: `seed_arg` bounds, `apply_seed_override`, the legacy seed-42 sampling stream vs `SeedSequence` for other seeds (no cross-seed aliasing), the required loader `seed` (`TypeError`), orchestrators refusing a leaked `TRAIN_SEED`, usage-error exit 2, atomic `save_split_artifact` | stub `sbatch` / `module` / `python` / `sinfo` / `squeue` on `PATH` |
 | `test_collect_since.py` | 18 | `.claude/skills/progress-report/scripts/collect_since.py`: the read-only helpers of the digest script (date-window selection of progress-note sections and the PR/commit digest) | inline sample notes |
-| `test_measure_crop_stats.py` | 8 | `scripts/measure_crop_stats.py` jitter-mode statistics | — |
+| `test_measure_crop_stats.py` | 8 | `scripts/measure_crop_stats.py`: jitter-mode statistics (valid and pad fractions, peaks per crop), the `centred+within_frame` mode and its wiring (no jitter, in-frame bounds), and `inframe_centring_shift()` / `summarise_shift()` (the share of positives the in-frame clip moves off-centre, checked against `_path_a_crop`) | — |
 | `test_measure_padding_effect.py` | 4 | `scripts/measure_padding_effect.py` gap-heavy tile exclusion | — |
 | `test_guard_hook.py` | 252 | `.claude/hooks/guard_destructive.py`: the PreToolUse Bash guard, with deny / ask / allow tables (secrets reads and key printing, force-push, `git add -f` of local-only files, recursive `rm`, destructive git, branch switch in the main checkout, `scancel`, the `gh pr create` gate on a `ready` report) and the CLI's JSON output, including failing to `ask` when the hook itself errors | `StubCtx`, `action()`, `_run_hook()` |
 | `test_checkpoint_io.py` | 3 | `src/training/checkpoint_io.py`: atomic write leaves no tmp; a write that dies mid-save keeps the previous file; save, fsync, then rename, in that order | — |

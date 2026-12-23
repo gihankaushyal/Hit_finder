@@ -24,7 +24,7 @@ Auto-generated from the live codebase. Thicker clusters are tighter communities;
 
 ![Module Dependency Graph](../assets/module-graph-curated.svg)
 
-> **For function-level exploration with pan/zoom/search** — open `graphify-out/graph.html` (generated locally by `graphify update .`, not tracked in git) in a browser (4178 nodes, 8495 edges, 283 communities as of 2026-12-09; the graph also covers `dashboard/` and `tests/`, so counts are larger than for `src/` alone). The static image above is a curated older snapshot.
+> **For function-level exploration with pan/zoom/search** — open `graphify-out/graph.html` (generated locally by `graphify update .`, not tracked in git) in a browser (4178 nodes, 8496 edges, 273 communities as of 2026-12-23; the graph also covers `dashboard/` and `tests/`, so counts are larger than for `src/` alone). The static image above is a curated older snapshot.
 
 ---
 
@@ -43,7 +43,7 @@ Run naming, the resume/override gate, W&B run identity and the frame cache are c
 
 ## God Nodes (most-connected — highest blast radius)
 
-If you touch these, run the full test suite. Edge counts are from the graph rebuilt on 2026-12-09 (`graphify-out/GRAPH_REPORT.md`) and include test and script usages. The table lists `src/` symbols only, sorted by edge count; the whole-graph top 10 also contains two test helpers: `_make_run_dir()` (`tests/test_run_naming.py`, 38 edges) and `_cfg()` (`tests/test_inference_only.py`, 34 edges). The dashboard symbols (`EventBus`, `Config`, `useResource()`) no longer reach the top 10.
+If you touch these, run the full test suite. Edge counts are from the graph rebuilt on 2026-12-23 (`graphify-out/GRAPH_REPORT.md`) and include test and script usages. The table lists the 15 `src/` symbols with at least 24 edges, sorted by edge count (the next group follows it); the whole-graph top 10 also contains three test helpers: `_make_run_dir()` (`tests/test_run_naming.py`, 38 edges), `run_fold()` (`tests/test_training_block.py`, 37 edges; `run_fold()` in `src/evaluation/benchmark.py` has 8) and `_cfg()` (`tests/test_training_block.py`, 34 edges). The dashboard symbols (`EventBus`, `Config`, `useResource()`) no longer reach the top 10.
 
 | Symbol | File | Edges |
 |--------|------|-------|
@@ -53,14 +53,14 @@ If you touch these, run the full test suite. Edge counts are from the graph rebu
 | `AsymmetricCXIDataset` | `src/data/dataset.py` | 44 |
 | `MockHitfinder` | `src/hitfinders/base.py` | 40 |
 | `check_checkpoint_collisions()` | `src/training/run_naming.py` | 40 |
-| `run_fold()` | `src/evaluation/benchmark.py` | 37 |
 | `_train_fold()` | `src/training/lodo.py` | 34 |
 | `get_hitfinder()` | `src/hitfinders/__init__.py` | 29 |
+| `read_detector_description()` | `src/preprocessing/io.py` | 28 |
 | `lcn()` | `src/preprocessing/normalize.py` | 26 |
+| `build_ssl_classifier()` | `src/models/ssl.py` | 26 |
+| `build_lodo_folds()` | `src/evaluation/benchmark.py` | 25 |
+| `run_pretrain()` | `src/training/train_ssl_pretrain.py` | 24 |
 | `get_geometry()` | `src/preprocessing/geometry.py` | 24 |
-| `read_embedded_labels()` | `src/preprocessing/io.py` | 23 |
-| `read_frame()` | `src/preprocessing/io.py` | 22 |
-| `MultiFrameCXIDataset` (deprecated) | `src/data/dataset.py` | 22 |
-| `gcn()` | `src/preprocessing/normalize.py` | 20 |
+| `build_session_stratified_split()` | `src/evaluation/benchmark.py` | 24 |
 
-(`GPUHitfinder` is in `src/hitfinders/gpu.py`, 18 edges.)
+Next group, 20 to 23 edges: `read_embedded_labels()`, `build_supervised_model()`, `_compute_gcn_frame()`, `MAEViT` (23); `read_frame()`, `MultiFrameCXIDataset` (deprecated) (22); `validate_run_name_prefix()`, `pad_border()`, `Hitfinder` (21); `prepare_finetune_run()` and `main()` in `train_ssl_finetune.py`, `patch_grid()`, `gcn()`, `_load_gcn_frame()`, `UnlabeledDataset` (20).
