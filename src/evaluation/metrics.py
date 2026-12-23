@@ -31,13 +31,13 @@ def _require_finite(y_score: np.ndarray, name: str) -> None:
 
 
 def average_precision(y_true: np.ndarray, y_score: np.ndarray) -> float:
-    """Area under the precision-recall curve (interpolation-free, sklearn-compatible).
+    """Area under the precision-recall curve (interpolation-free).
 
-    Tie-breaking convention: ``np.argsort(y_score, kind='stable')[::-1]``, which
-    matches sklearn's ``average_precision_score``.  For equal scores, higher-indexed
-    samples appear first (pessimistic ordering — positives are NOT promoted to the
-    front of a tie group).  This is the same stable-sort reversal sklearn uses
-    internally in ``precision_recall_curve``.
+    Tied scores are ordered by sample index (``np.argsort(kind='stable')[::-1]``,
+    higher index first), so the value depends on sample order and can be above or
+    below the tie-aware AP.  It therefore does not match sklearn's
+    ``average_precision_score`` on ties; ``benchmark._tie_aware_ap`` is the
+    order-independent version.
 
     Returns 0.0 if there are no positive examples. Raises ValueError on a NaN or
     infinite score.

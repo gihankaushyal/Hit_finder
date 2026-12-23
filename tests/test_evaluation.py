@@ -376,20 +376,15 @@ def test_format_results_table_with_oracle():
 
 
 # ---------------------------------------------------------------------------
-# Issue 1: AP tie-breaking regression test (must match sklearn convention)
+# Issue 1: AP tie-breaking regression test (tied scores are ordered by index)
 # ---------------------------------------------------------------------------
 
 
-def test_average_precision_tie_breaking_matches_sklearn():
-    """Regression: AP on tied scores must match sklearn's pessimistic convention.
+def test_average_precision_tie_breaking_pins_index_order():
+    """Regression: tied scores are ordered by sample index, higher index first.
 
-    sklearn uses np.argsort(probas_pred, kind='stable')[::-1] internally, which
-    puts higher-indexed samples first when scores are equal (no positive promotion).
-    Our implementation must produce the identical result.
-
-    Known values verified against sklearn 1.x:
-      y_true  = [1, 0, 1, 0],  y_score = [0.8, 0.8, 0.5, 0.5]
-      sklearn AP = 0.5  (pessimistic: negatives win ties)
+    y_true = [1, 0, 1, 0], y_score = [0.8, 0.8, 0.5, 0.5] is read in index order
+    1, 0, 3, 2 (labels 0, 1, 0, 1), giving AP = 0.5.
     """
     y_true = np.array([1, 0, 1, 0])
     y_score = np.array([0.8, 0.8, 0.5, 0.5])
@@ -397,11 +392,11 @@ def test_average_precision_tie_breaking_matches_sklearn():
 
 
 def test_average_precision_tie_breaking_all_same_score():
-    """When all scores are identical, AP should equal the positive rate (pessimistic)."""
+    """When all scores are identical, AP is set by the sample order alone."""
     y_true = np.array([1, 0, 1, 0, 0])
     y_score = np.array([0.5, 0.5, 0.5, 0.5, 0.5])
     # 2 positives out of 5 — all tied, so precision at each step = cumulative TP/rank
-    # sklearn convention: order by index descending (4,3,2,1,0) → labels [0,0,1,0,1]
+    # order by index descending (4,3,2,1,0) → labels [0,0,1,0,1]
     # tp=[0,0,1,1,2], p=[0,0,1/3,1/4,2/5], recall=[0,0,0.5,0.5,1.0]
     # recall_diff=[0,0,0.5,0,0.5], AP = 1/3*0.5 + 2/5*0.5 = 1/6 + 1/5 = 11/30
     expected = 1 / 3 * 0.5 + 2 / 5 * 0.5
