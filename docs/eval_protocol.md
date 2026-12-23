@@ -1,6 +1,6 @@
 # Cross-Detector Leave-One-Detector-Out Benchmark Protocol
 
-**Version:** 2.6 — doc corrections: which configs carry a `benchmark:` block (2026-12-09); 2.5 — non-finite scores (2026-12-03); 2.4 — recall at fixed FPR and per-frame score files (2026-11-21); 2.3 Phase 5 update (2026-11-11); originally 1.0, Phase 1 finalization
+**Version:** 2.7 — the stored AP is tie-optimistic (tie-aware AP and the saved score files named), the arm-suffix guard, the score-file pairing order (2026-12-23); 2.6 — doc corrections: which configs carry a `benchmark:` block (2026-12-09); 2.5 — non-finite scores (2026-12-03); 2.4 — recall at fixed FPR and per-frame score files (2026-11-21); 2.3 Phase 5 update (2026-11-11); originally 1.0, Phase 1 finalization
 **Original design:** `docs/superpowers/plans/2026-05-13-benchmark-protocol.md` (the design spec file is no longer in the repo)
 **Implementation:** `src/evaluation/benchmark.py` (splits, patch aggregation, metrics), `src/training/lodo.py` (fold loop, sessions), `src/training/inference_results.py` (result files)
 
@@ -87,7 +87,7 @@ class imbalance. SFX hit rates can be as low as 5%.
 `ap_max`, `auc_max`, `ap_vote_tieaware`, `auc_vote_tieaware`, `pos_vote_mean` and
 `neg_max_mean`. Ties: `average_precision` orders tied scores by sample index and
 `auc_roc` puts tied positives first, so the two can disagree on discrete vote scores;
-`ap_max` / `auc_max` and the `*_tieaware` keys treat tied scores as one group. Precision and recall at the deployable
+`ap_max` / `auc_max` and the `*_tieaware` keys treat tied scores as one group. `auc_roc` always, and `average_precision` when the positives carry the higher index, favour positives within a tie, so the stored headline AP and AUC are tie-optimistic: in the ResNet18 and ViT fine-tune arms checked (4 folds x 3 seeds x 4 crop conditions) the stored AP is never below the tie-aware AP, and stored minus tie-aware, per run, averages 0.036 for the baseline (max 0.064), 0.0095 for `-jitter`, 0.0067 for `-jitteronly` and 0.0197 for `-inframe`. For reporting use the tie-aware AP computed from the saved per-frame vote scores (`scores.npz`, or `scores.inference.npz` for runs re-scored with `scripts/submit_inference_grid.sh`, which leaves `results.json` unchanged); `average_precision` itself is not changed. Precision and recall at the deployable
 `inference_threshold` are **not** computed by the current code.
 
 ### Recall at fixed FPR
@@ -175,7 +175,7 @@ them (a pass killed between the two writes, or a file that cannot be opened) are
 by `evaluation_id` when both files carry one, which survives a copy that resets file
 times; older files without it pair when the results file is at least as new (also when
 no run is usable, in the exit message); the decision states how many runs have a
-measured width. The JSON output is strict (NaN written as
+measured width. Per run directory the first usable pair wins: `scores.npz` with `results.json`, then `scores.inference.npz` with `results.inference.json`; `--split cross|in_domain` (default `cross`) selects the test set. The JSON output is strict (NaN written as
 `null`).
 
 All headline metrics are **frame-level**. Both are computed twice per fold: on
@@ -253,7 +253,7 @@ per-variant tables, grouping runs by (prefix, suffix, seed) (interactive menu, `
 
 ## Run Identity
 
-Every run uses a required, versioned `--run-name-prefix` (`src/training/run_naming.py`) and an optional run suffix that names a recipe variant (`--run-suffix` on `train_ssl_finetune.py`, `wandb.run_suffix` in the config for Track 1; `checkpoints/<prefix>-fold<N>-seed<S><suffix>/`; a run that sets `asymmetric.positive_jitter` or `crop_within_frame` must carry a suffix such as `-jitter`). `--seed S` (default 42) sets initialization, shuffle and the per-sample crop, jitter and augmentation draws, so repeats differ in all of them;
+Every run uses a required, versioned `--run-name-prefix` (`src/training/run_naming.py`) and an optional run suffix that names a recipe variant (`--run-suffix` on `train_ssl_finetune.py`, `wandb.run_suffix` in the config for Track 1; `checkpoints/<prefix>-fold<N>-seed<S><suffix>/`; a run that sets `asymmetric.positive_jitter` or `crop_within_frame` must carry a suffix whose last word names the arm: `-jitter` (uniform jitter and in-frame cropping), `-jitteronly` (uniform jitter, crops may overlap the pad band) or `-inframe` (centred positives, crops inside the frame), optionally after a recipe word (`-careful-jitter`); a run with default crop options may not carry an arm word; enforced by `require_run_suffix_for_crop_options` and `CROP_ARM_SUFFIX_TOKENS` in `src/training/lodo.py`). `--seed S` (default 42) sets initialization, shuffle and the per-sample crop, jitter and augmentation draws, so repeats differ in all of them;
 results from different generations (e.g. `resnet18-asymmetric` vs
 `resnet18-asymmetric-v2`, `mae-vits16` vs `mae-vits16-v2`) must never be mixed in one
 table. An existing checkpoint under the resolved name requires `--resume-training`
