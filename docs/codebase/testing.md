@@ -1,6 +1,6 @@
 # Testing Guide
 
-1360 tests across 44 test files (counted with `pytest tests/ --collect-only -q` on 2026-12-23). Test counts per file are in the map below.
+1360 tests across 44 test files (counted with `pytest tests/ --collect-only -q` on 2026-12-23; a full run on that date gave 1352 passed and 8 skipped). Test counts per file are in the map below.
 
 ## Running Tests
 
