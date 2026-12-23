@@ -27,9 +27,15 @@ Do a full audit every run. Do not shortcut with `git diff` since the last doc co
 git status --short && git branch --show-current && squeue -u $USER
 ```
 
-- Be on the current phase branch (`phase-XX`), up to date with origin. Pending SLURM jobs read the live checkout, so never leave the main checkout on an older branch; the code on your docs branch must equal the phase branch.
+- The main checkout stays on `phase-XX` for the whole run (CLAUDE.md rule 12): pending SLURM jobs read it live, so never switch its branch. It must be up to date with origin.
 - Note unrelated working-tree changes (for example `.gitignore`, `setup_env.sh`, `temp_to_deleted/`) and leave them alone.
-- `git switch -c phase-XX-docs-<topic>`.
+- Work in a worktree, never in the main checkout:
+  ```bash
+  PHASE="$(git branch --show-current)"
+  MAIN="$(git worktree list --porcelain | sed -n '1s/^worktree //p')"
+  cd "$MAIN" && git worktree add "../Hit_finder-wt/$PHASE-docs-<topic>" -b "$PHASE-docs-<topic>" "$PHASE"
+  ```
+  Run steps 2-6 and 8 from the worktree. Gitignored local files (`CLAUDE.md`, `PLANNING.md`, `MEMORY.md`, `graphify-out/`) do not exist there: read and edit them in `$MAIN`, and run `graphify update .` from `$MAIN` (a docs-only diff leaves the code identical, so the counts match).
 
 ### 2. Establish facts first
 
@@ -77,7 +83,7 @@ It exits 1 if a tracked doc links to a gitignored file (CLAUDE.md, PLANNING.md, 
 
 ### 7. Local-only files
 
-Update the CLAUDE.md directory tree and stats line and the PLANNING.md phase notes in place. They are gitignored: never `git add` them, and never chain a `git add` of an ignored path with `;` (a failure there once let a merge run without its commit).
+Update the CLAUDE.md directory tree and stats line and the PLANNING.md phase notes in place, in `$MAIN` (they are absent from the worktree; this edits files, not the branch). They are gitignored: never `git add` them, and never chain a `git add` of an ignored path with `;` (a failure there once let a merge run without its commit).
 
 ### 8. Commit, PR, review
 
@@ -92,4 +98,10 @@ Update the CLAUDE.md directory tree and stats line and the PLANNING.md phase not
 
 Report: PR URL, files changed, claims verified and dropped, review findings (fixed / deferred, with reasons), CI status, deferred follow-ups. **Do not merge until the user says so.**
 
-On the user's go: `gh pr merge <PR#> --merge --delete-branch && git switch phase-XX && git pull --ff-only && git fetch --prune`. Confirm the checkout is back on `phase-XX`.
+On the user's go, merge from the worktree, which never switches the main checkout:
+
+```bash
+gh pr merge <PR#> --merge && cd "$MAIN" && git worktree remove "../Hit_finder-wt/$PHASE-docs-<topic>" && git push origin --delete "$PHASE-docs-<topic>" && git branch -D "$PHASE-docs-<topic>" && git fetch --prune
+```
+
+Do not pass `--delete-branch` to `gh pr merge`: it tries to switch the local checkout. Then update the main checkout only if no queued job depends on the changed files (rule 12): re-run `squeue -u $USER`; a docs-only diff touches no `src/`, `scripts/` or `configs/`, so `git pull --ff-only` is safe, but if the queue holds jobs reading anything changed, tell the user and wait. Confirm the main checkout is still on `$PHASE`.
