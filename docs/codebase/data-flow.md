@@ -48,9 +48,8 @@ canvas    = assemble_only(frame, pads, desc, assembler=assembler)   # (H, W) flo
 | JUNGFRAU_4M (`Jungfrau 4M`) | `jungfrau_8_pad_geometry_list` (Reborn bundled; 8 panels of 514×1030) | `(2164, 2068)` canvas → `(2173, 2173)` |
 | ePix10k (`ePix10k 2.2M`) | `reborn.detector.epix10k_pad_geometry_list` (64 panels) | `(5632, 384)` → `(1667, 1667)` |
 | Eiger4M (`EIGER 4M`) | `eiger4m_64_pad_geometry_list` (64 panels of 176×192) | `(5632, 384)` → `(1687, 1687)` |
-| EigerRESoNeT | `eiger_resonet_pad_geometry_list` (CrystFEL `eiger_resonet.geom`, same layout) | `(5632, 384)` → `(1687, 1687)` |
 
-Canvas-style inputs are first sliced into panels with `extract_panels_from_canvas()` before `PADAssembler.assemble_data()`. If the description cannot be read, the dataset falls back to a raw 2D passthrough for that file instead of crashing.
+`DETECTOR_LOADERS` in `geometry.py` also holds an `EigerRESoNeT` entry (`eiger_resonet_pad_geometry_list`, CrystFEL `eiger_resonet.geom`); it is not in the description dispatch (`_KNOWN_DESCS`, `_DESC_LOADERS`), so `get_geometry()` and `assemble_only()` raise `ValueError` for it, and only tests call the loader. Canvas-style inputs are first sliced into panels with `extract_panels_from_canvas()` before `PADAssembler.assemble_data()`. If the description cannot be read, the dataset falls back to a raw 2D passthrough for that file instead of crashing.
 
 **Modify here if you want to:** add a new detector geometry. See [Extension Guide → New Detector](extension-guide.md#new-detector).
 
@@ -170,8 +169,8 @@ Results are saved to `checkpoints/<run-prefix>-fold<N>-seed<S>/results.json` (`c
 
 | Stage | Shape | dtype |
 |-------|-------|-------|
-| Raw frame (AGIPD) | `(16, 512, 128)` | as stored (float32) |
-| Raw frame (ePix10k / Eiger4M) | `(5632, 384)` | as stored |
+| Raw frame (AGIPD) | `(16, 512, 128)` | float32 (`read_frame` casts with `astype(np.float32)`) |
+| Raw frame (ePix10k / Eiger4M) | `(5632, 384)` | float32 (`read_frame` casts) |
 | Assembled canvas | `(H, W)` — `(1273, 1273)` AGIPD, `(2173, 2173)` Jungfrau, `(1667, 1667)` ePix10k, `(1687, 1687)` Eiger4M | float32 |
 | Peak centroids | `(N, 2)` | float32 |
 | GCN canvas (live) | `(H, W)` | float64 |

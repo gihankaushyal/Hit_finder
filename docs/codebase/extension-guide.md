@@ -196,7 +196,7 @@ Add a metric that is computed alongside AP, AUC-ROC, and F1 after vote aggregati
   }
   ```
 
-- [ ] **3. Carry it into the result files.** `src/training/lodo.py` copies `ap`, `auc_roc`, `f1`, `threshold` explicitly into the `cross` and `in_domain` blocks of `results.json`, and `summary_updates()` in `src/training/inference_results.py` builds the `inference/*` W&B keys. Add the new key in both places, and in `scripts/aggregate_lodo_results.py` if it should appear in the tables. Remember that an F1-style metric computed at the evaluated split's own optimum is a best-case figure (see [eval_protocol.md](../eval_protocol.md)).
+- [ ] **3. Carry it into the result files.** `src/training/lodo.py` copies the keys in `SPLIT_RESULT_KEYS` (the four headline keys plus the recall-at-FPR keys, defined in `src/training/inference_results.py`) into the `cross` and `in_domain` blocks of `results.json`, and `summary_updates()` in the same file builds the `inference/*` W&B keys from `_SUMMARY_METRICS`. Add the new key to both, to the W&B logging in `lodo.py`, and note that the all-NaN path (`_nan_headline`, `HEADLINE_KEYS` in `benchmark.py`) covers the four headline keys only, and in `scripts/aggregate_lodo_results.py` if it should appear in the tables. Remember that an F1-style metric computed at the evaluated split's own optimum is a best-case figure (see [eval_protocol.md](../eval_protocol.md)).
 
 - [ ] **4. Add test in `tests/test_evaluation.py`**
 
@@ -316,7 +316,7 @@ The orchestrators (`submit_asymmetric_lodo_all.sh`, `submit_ssl_finetune_all.sh`
 `--seed S` (`train_asymmetric.py`, `train_ssl_finetune.py`; `S` in [0, 2**32), default 42) changes the model initialization, the shuffle and every per-sample crop, jitter and augmentation draw, and names the run `<prefix>-fold<N>-seed<S><suffix>`. Seed 42 reproduces the original sampling stream; other seeds draw from `np.random.SeedSequence([seed, epoch, idx])`. The session split and the MAE pretraining checkpoint do not depend on it.
 
 1. Single fold: `python -m src.training.train_asymmetric --config <yaml> --run-name-prefix resnet18-asymmetric-v2 --folds 1 --seed 43`, or for the SLURM wrappers set `TRAIN_SEED=43` in the environment of `scripts/submit_asymmetric_lodo_fold.sh` / `scripts/submit_ssl_finetune.sh` (they validate it and add `--seed`). `submit_asymmetric_lodo_all.sh` and `submit_ssl_finetune_all.sh` refuse a set `TRAIN_SEED`, because `sbatch --export=ALL` would hand it to every fold.
-2. Keep the arm's suffix (`-jitter`, `-careful`, `-careful-jitter`) so the repeat lands next to its seed-42 run.
+2. Keep the arm's suffix (`-jitter`, `-jitteronly`, `-inframe`, `-careful`, `-careful-jitter`, `-careful-jitteronly`, `-careful-inframe`; `CROP_ARM_SUFFIX_TOKENS` in `lodo.py` rejects a crop-option suffix that does not name the arm) so the repeat lands next to its seed-42 run.
 3. A new run name starts fresh. If you re-run an archived name into an emptied run directory, `--resume-training` (the wrapper default) finds no checkpoint, so it trains from scratch under a fresh W&B id; the old run is tagged `overridden` and kept.
 4. Aggregate: `python scripts/aggregate_lodo_results.py --select all` lists each seed as its own group; add `--pool-seeds` to average the seeds of a group per fold.
 
@@ -365,8 +365,8 @@ Behaviour worth knowing:
   than `last.pt` (a kill between the two saves), the resume restores `best.pt` instead, so no
   epoch is trained twice, and logs that epoch's val F1 to W&B (its other metrics were never
   saved; a legacy `best.pt`-only resume logs nothing). Checkpoints are loaded on the CPU. A `last.pt` missing a required key
-  (`LAST_REQUIRED_KEYS` in `lodo.py`) is refused. `--override-training` deletes `last.pt` and
-  any `*.tmp` with `best.pt` (pretraining: `epoch*.pt` and `*.tmp` with `last.pt`).
+  (`LAST_REQUIRED_KEYS` in `lodo.py`) is refused. `--override-training` deletes `last.pt`, `results.json`,
+  `results.inference.json`, `scores.npz`, `scores.inference.npz` and any `*.tmp` with `best.pt` (pretraining: `epoch*.pt` and `*.tmp` with `last.pt`).
 - **Checkpoint before log.** Each epoch writes any `epoch<N>.pt`, then `best.pt` (if improved),
   then `last.pt`, then `wandb.log(step=epoch)` (pretraining: `epoch<N>.pt`, `last.pt`, log).
   A resume starts after the epoch of `last.pt`, or of a newer `best.pt`, so the snapshot goes
