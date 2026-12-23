@@ -60,7 +60,7 @@ with how to check it, and the phase-boundary audit (constraint 9) compares the t
 
 ## Knowledge Graph
 
-Graph exists at `graphify-out/graph.json` (4178 nodes, 8495 edges, 283 communities — rebuilt 2026-12-09; run `graphify update .` after code changes).
+Graph exists at `graphify-out/graph.json` (4178 nodes, 8496 edges, 273 communities — rebuilt 2026-12-23; run `graphify update .` after code changes).
 
 ```bash
 graphify query "how does the preprocessing pipeline work"
@@ -241,7 +241,6 @@ sfx-hitfinder/
 │   ├── submit_epix_cache_smoketest{,_crops4,_crops8}.sh   # cache smoketests
 │   ├── diagnose_crop_shortcut.py, submit_crop_shortcut_{diag,trial,epochs_diag,recipe_diag}.sh   # crop-shortcut diagnostic (position sweep, epoch snapshots, recipe arms)
 │   ├── submit_jitter_measurements.sh, measure_crop_stats.py, measure_padding_effect.py   # jitter crop-statistics and padding measurements (PR #157)
-│   ├── verify_eiger4m_geometry_match.py
 │   ├── submit_inference_grid.sh # re-scores finished runs with --inference-only (dry run by default; --submit sends the jobs)
 │   ├── recall_fpr_stability.py  # bootstrap spread of recall at fixed FPR (decides point estimate vs interval)
 │   ├── submit_ssl_pretrain.sh, submit_ssl_pretrain_all.sh   # MAE pretraining SLURM scripts (Phase 5; grp_cxfel / h100 / scg020)
