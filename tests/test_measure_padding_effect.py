@@ -2,6 +2,7 @@ import importlib.util
 from pathlib import Path
 
 import numpy as np
+import pytest
 
 _SPEC = importlib.util.spec_from_file_location(
     "measure_padding_effect",
@@ -48,3 +49,9 @@ def test_frame_smaller_than_a_tile_is_skipped_not_fatal():
 
     small = np.zeros((100, 100), dtype=np.float32)
     assert mpe.score_frame(torch.nn.Identity(), small, small > 0, "cpu") is None
+
+
+def test_rescore_rejects_a_one_class_sample():
+    scores, valid = [np.array([0.9]), np.array([0.1])], [np.ones(1), np.ones(1)]
+    with pytest.raises(ValueError, match="hits and non-hits"):
+        mpe.rescore(scores, valid, np.array([1, 1]))

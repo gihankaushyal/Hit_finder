@@ -135,7 +135,8 @@ def load_results(
     exactly one seed (a legacy "seed*" key means the default seed, as it did before seeds existed).
     metric: a split key that results.json may lack (a run evaluated before the key existed);
     it is then taken from results.inference.json, and only that key. A tie-aware metric
-    that neither file has is computed from the saved scores.
+    that neither file has is computed from the saved scores. A tie-aware value from the
+    --inference-only side is used only if that pass reproduced the ap in results.json.
     """
     key = _KEY_RE.match(run_prefix)
     prefix = key.group("prefix")
@@ -148,17 +149,20 @@ def load_results(
         re.escape(prefix) + r"-fold\d+-seed" + seed_re + re.escape(suffix)
     )
     results = []
+    without_scores = []
     for path in sorted(checkpoints_dir.glob("*/results.json")):
         if not dir_re.fullmatch(path.parent.name):
             continue
         with open(path) as f:
             data = json.load(f)
         if metric is not None:
-            _fill_metric_from_inference(
+            rejected = _fill_metric_from_inference(
                 data, path.with_name(INFERENCE_RESULTS_NAME), metric
             )
-            if metric in _FROM_SCORES:
-                _fill_metric_from_scores(data, path.parent, metric)
+            if metric in _FROM_SCORES and _fill_metric_from_scores(
+                data, path.parent, metric, rejected
+            ):
+                without_scores.append(path.parent.name)
         fold_id = data.get("fold_id")
         if fold_id not in DETECTOR_ORDER:
             continue
@@ -170,78 +174,132 @@ def load_results(
             print(f"  Warning: fold {fold_id} has NaN metrics — skipping.")
             continue
         results.append(data)
+    if without_scores:
+        print(
+            f"  Warning: {metric} not computed, no saved scores:"
+            f" {', '.join(without_scores)}."
+        )
     if pool_seeds:
         results = _pool_by_fold(results)
     return sorted(results, key=lambda r: r["fold_id"])
 
 
-def _fill_metric_from_inference(data: dict, side: Path, metric: str) -> None:
-    """Copy `metric` into data's splits from the inference side file where data lacks it."""
+def _require_same_ap(ap: float, expected: float, source: str, name: str) -> None:
+    """ValueError unless two ap values can come from the same scores (NaN never does)."""
+    if not abs(ap - expected) <= _AP_MATCH_TOL:
+        raise ValueError(f"{source} ap {ap:.6f}, {name} {expected:.6f}")
+
+
+def _split_ap(data: dict, split: str) -> float:
+    return data.get(split, {}).get("ap", float("nan"))
+
+
+def _fill_metric_from_inference(
+    data: dict, side: Path, metric: str
+) -> dict[str, list[str]]:
+    """Copy `metric` into data's splits from the inference side file where data lacks it.
+
+    A tie-aware value is copied only if that pass has the same ap as data.
+    Returns, per split, why a value the side file has was not copied.
+    """
+    rejected: dict[str, list[str]] = {}
     missing = [s for s in _SPLITS if metric not in data.get(s, {})]
     if not missing or not side.exists():
-        return
+        return rejected
     extra = json.loads(side.read_text())
     for s in missing:
-        if metric in extra.get(s, {}):
-            data.setdefault(s, {})[metric] = extra[s][metric]
-            data.setdefault(FROM_INFERENCE, []).append(s)
+        if metric not in extra.get(s, {}):
+            continue
+        if metric in _FROM_SCORES:
+            try:
+                _require_same_ap(
+                    _split_ap(extra, s),
+                    _split_ap(data, s),
+                    f"{side.name} has",
+                    RESULTS_NAME,
+                )
+            except ValueError as e:
+                rejected[s] = [str(e)]
+                continue
+        data.setdefault(s, {})[metric] = extra[s][metric]
+        data.setdefault(FROM_INFERENCE, []).append(s)
+    return rejected
 
 
 def _metric_from_scores(
-    results_path: Path, scores_path: Path, split: str, compute: Callable
+    results_path: Path,
+    scores_path: Path,
+    split: str,
+    compute: Callable,
+    run_ap: float,
 ) -> float:
-    """`compute` on one split's saved scores; ValueError unless they match the result file."""
+    """`compute` on one split's saved scores; ValueError unless they are the run's.
+
+    The score file must carry its result file's evaluation_id (or neither has one) and
+    reproduce that file's ap, which must equal run_ap, the ap in results.json.
+    """
     results = json.loads(results_path.read_text())
     with np.load(scores_path) as z:
-        stored_id = results.get("evaluation_id")
-        if (
-            stored_id is not None
-            and "evaluation_id" in z.files
-            and str(z["evaluation_id"]) != stored_id
-        ):
+        file_id = str(z["evaluation_id"]) if "evaluation_id" in z.files else None
+        if file_id != results.get("evaluation_id"):
             raise ValueError(f"evaluation_id differs from {results_path.name}")
         y_true = z[f"{split}_y_true"].astype(int)
         y_score = z[f"{split}_{str(z['aggregation'])}"]
-    stored = results[split]["ap"]
     ap = average_precision(y_true, y_score)
-    if not abs(ap - stored) <= _AP_MATCH_TOL:
-        raise ValueError(
-            f"the scores give ap {ap:.6f}, {results_path.name} {stored:.6f}"
-        )
+    _require_same_ap(
+        ap, _split_ap(results, split), "the scores give", results_path.name
+    )
+    _require_same_ap(
+        _split_ap(results, split), run_ap, f"{results_path.name} has", RESULTS_NAME
+    )
     return compute(y_true, y_score)
 
 
-def _fill_metric_from_scores(data: dict, run_dir: Path, metric: str) -> None:
-    """Compute a tie-aware `metric` for the splits neither result file has.
+def _fill_metric_from_scores(
+    data: dict, run_dir: Path, metric: str, rejected: dict[str, list[str]]
+) -> bool:
+    """Compute a tie-aware `metric` for the splits neither result file supplied.
 
-    A score file is used only if it matches its result file (see _metric_from_scores).
-    With no usable one the split stays without the metric, with a warning if a score
-    file beside its result file was rejected.
+    A score file is used only if it matches (see _metric_from_scores). Every rejection,
+    including those passed in as `rejected`, is printed, whether or not another file
+    served the split. Returns True if a split is left without the metric and there was
+    no score file to reject.
     """
-    for split in (s for s in _SPLITS if metric not in data.get(s, {})):
-        problems = []
+    unexplained = False
+    for split in _SPLITS:
+        problems = list(rejected.get(split, []))
+        used = "the --inference-only pass" if metric in data.get(split, {}) else None
         for results_name, scores_name in _SCORE_SOURCES:
+            if used:
+                break
             results_path, scores_path = run_dir / results_name, run_dir / scores_name
             if not (results_path.exists() and scores_path.exists()):
                 continue
             try:
                 value = _metric_from_scores(
-                    results_path, scores_path, split, _FROM_SCORES[metric]
+                    results_path,
+                    scores_path,
+                    split,
+                    _FROM_SCORES[metric],
+                    _split_ap(data, split),
                 )
             except (OSError, ValueError, KeyError, EOFError, zipfile.BadZipFile) as e:
                 problems.append(f"{scores_name}: {e}")
                 continue
+            used = scores_name
             data.setdefault(split, {})[metric] = value
             data.setdefault(COMPUTED, []).append(split)
             if results_name == INFERENCE_RESULTS_NAME:
                 data.setdefault(FROM_INFERENCE, []).append(split)
-            break
-        else:
-            if problems:
-                print(
-                    f"  Warning: {run_dir.name} {split}: {metric} not computed"
-                    f" ({'; '.join(problems)})."
-                )
+        if problems:
+            outcome = f"taken from {used}" if used else "not computed"
+            print(
+                f"  Warning: {run_dir.name} {split}: {metric} {outcome}"
+                f" ({'; '.join(problems)})."
+            )
+        elif not used:
+            unexplained = True
+    return unexplained
 
 
 def _pool_by_fold(results: list[dict]) -> list[dict]:
@@ -396,6 +454,11 @@ def print_metric_table(
             "^ computed from the saved per-frame scores, which reproduce the stored ap"
             " (with *: the scores of the --inference-only pass)"
         )
+    if (any_filled or any_computed) and any("n_seeds" in r for r in results):
+        print(
+            "On a pooled row a mark means at least one seed has it, so marks shown"
+            " together may come from different seeds."
+        )
     if partial_notes:
         print(
             f"+ pooled over fewer seeds than the fold has: {'; '.join(partial_notes)}"
@@ -497,7 +560,8 @@ def main(argv: list[str] | None = None):
             "recall_at_fpr_1e-3) instead of AP/AUC/F1. Read from results.inference.json "
             "when results.json lacks it (marked *); n/a where neither has it. "
             "ap_tieaware and auc_tieaware are then computed from the saved scores "
-            "(marked ^)."
+            "(marked ^), and an --inference-only value is used only if that pass "
+            "reproduced the ap in results.json."
         ),
     )
     args = parser.parse_args(argv)

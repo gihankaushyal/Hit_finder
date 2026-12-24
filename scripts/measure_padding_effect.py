@@ -85,6 +85,8 @@ def rescore(
     tile_scores: list[np.ndarray], tile_valid: list[np.ndarray], labels: np.ndarray
 ) -> dict[str, dict[str, float]]:
     """Tie-aware AP/AUC of the vote score for each valid-fraction threshold."""
+    if len(np.unique(labels)) < 2:
+        raise ValueError("need both hits and non-hits to score AP and AUC")
     result = {}
     for thr in VALID_THRESHOLDS:
         vote = vote_scores(tile_scores, tile_valid, thr)
