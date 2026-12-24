@@ -251,8 +251,8 @@ def _value_from_scores(
             raise ValueError(f"evaluation_id differs from {results_name}")
         y_true = z[f"{split}_y_true"].astype(int)
         y_score = z[f"{split}_{str(z['aggregation'])}"]
-    if y_true.shape != y_score.shape:
-        raise ValueError("y_true and scores differ in shape")
+    if y_true.ndim != 1 or y_score.shape != y_true.shape:
+        raise ValueError("y_true and scores are not 1-D arrays of one length")
     ap = average_precision(y_true, y_score)
     _require_same_ap(ap, _split_ap(results, split), "the scores give", results_name)
     _require_same_ap(

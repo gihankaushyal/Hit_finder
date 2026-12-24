@@ -493,7 +493,7 @@ def test_labels_and_scores_of_different_lengths_are_rejected(tmp_path, capsys, y
     _write_scores(run / "scores.npz", cross=frames, in_domain=frames)
     rows, out = _table(tmp_path, capsys)
     assert "ap_tieaware" not in rows[0]["cross"]
-    assert "scores.npz: y_true and scores differ in shape" in out
+    assert "scores.npz: y_true and scores are not 1-D arrays of one length" in out
 
 
 def test_a_score_file_without_an_aggregation_name_is_reported(tmp_path, capsys):
@@ -592,3 +592,17 @@ def test_a_pooled_row_with_only_copied_values_has_the_note(tmp_path, capsys):
     _write_results(run / "results.inference.json", ap_tieaware=0.7)
     _, out = _table(tmp_path, capsys, pool_seeds=True)
     assert "0.7000*" in out and "may come from different seeds" in out
+
+
+@pytest.mark.parametrize("y_true, scores", [(1, 0.5), ([[0, 1]], [[0.1, 0.9]])])
+def test_score_arrays_that_are_not_one_dimensional_are_reported(
+    tmp_path, capsys, y_true, scores
+):
+    run = tmp_path / "m-fold1-seed42"
+    _write_results(run / "results.json")
+    _write_scores(
+        run / "scores.npz", cross=(y_true, scores), in_domain=(y_true, scores)
+    )
+    rows, out = _table(tmp_path, capsys)
+    assert "ap_tieaware" not in rows[0]["cross"]
+    assert "scores.npz: y_true and scores are not 1-D arrays of one length" in out
