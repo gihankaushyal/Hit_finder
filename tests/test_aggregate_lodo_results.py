@@ -2,6 +2,7 @@ import importlib.util
 import json
 from pathlib import Path
 
+import numpy as np
 import pytest
 
 _SPEC = importlib.util.spec_from_file_location(
@@ -217,3 +218,87 @@ def test_the_default_table_is_unmarked_when_every_seed_has_every_key(tmp_path, c
     )
     out = capsys.readouterr().out
     assert "+" not in out and "(1/4 folds)" in out
+
+
+def _write_scores(path: Path, evaluation_id: str = "e1") -> None:
+    """Two tied frames, the positive second: ap is 1.0, tie-aware AP and AUC are 0.5."""
+    arrays = {}
+    for split in ("cross", "in_domain"):
+        arrays[f"{split}_y_true"] = np.array([0, 1], dtype=np.int8)
+        arrays[f"{split}_vote"] = np.array([0.5, 0.5], dtype=np.float32)
+    np.savez(path, aggregation=np.array("vote"),
+             evaluation_id=np.array(evaluation_id), **arrays)  # fmt: skip
+
+
+def _write_results(path: Path, ap: float = 1.0, **extra: float) -> None:
+    metrics = {"ap": ap, "auc_roc": 1.0, "f1": 1.0, **extra}
+    path.parent.mkdir(exist_ok=True)
+    path.write_text(json.dumps(
+        {"fold_id": 1, "test_detector": "x", "evaluation_id": "e1",
+         "cross": metrics, "in_domain": metrics}
+    ))  # fmt: skip
+
+
+@pytest.mark.parametrize("metric", ["ap_tieaware", "auc_tieaware"])
+def test_a_tieaware_metric_is_computed_from_the_saved_scores(tmp_path, capsys, metric):
+    run = tmp_path / "m-fold1-seed42"
+    _write_results(run / "results.json")
+    _write_scores(run / "scores.npz")
+    results = agg.load_results(tmp_path, "m", metric=metric)
+    assert results[0]["cross"][metric] == 0.5
+    assert results[0]["in_domain"][metric] == 0.5
+    agg.print_metric_table("m", results, metric)
+    out = capsys.readouterr().out
+    assert "0.5000^" in out and "^ computed from the saved per-frame scores" in out
+    assert "0.5000*" not in out
+
+
+def test_the_inference_scores_serve_a_run_without_its_own_score_file(tmp_path, capsys):
+    run = tmp_path / "m-fold1-seed42"
+    _write_results(run / "results.json", ap=0.9)
+    _write_results(run / "results.inference.json")
+    _write_scores(run / "scores.inference.npz")
+    results = agg.load_results(tmp_path, "m", metric="ap_tieaware")
+    assert results[0]["cross"]["ap_tieaware"] == 0.5
+    assert results[0]["cross"]["ap"] == 0.9  # only the requested key is added
+    agg.print_metric_table("m", results, "ap_tieaware")
+    assert "0.5000*^" in capsys.readouterr().out
+
+
+def test_a_stored_tieaware_value_wins_over_the_scores(tmp_path):
+    run = tmp_path / "m-fold1-seed42"
+    _write_results(run / "results.json", ap_tieaware=0.7)
+    _write_scores(run / "scores.npz")
+    results = agg.load_results(tmp_path, "m", metric="ap_tieaware")
+    assert results[0]["cross"]["ap_tieaware"] == 0.7
+    assert agg.COMPUTED not in results[0]
+
+
+@pytest.mark.parametrize("problem", ["other ap", "other evaluation", "unreadable"])
+def test_scores_that_do_not_match_the_result_file_are_not_used(
+    tmp_path, capsys, problem
+):
+    run = tmp_path / "m-fold1-seed42"
+    _write_results(run / "results.json", ap=0.3 if problem == "other ap" else 1.0)
+    if problem == "unreadable":
+        (run / "scores.npz").write_bytes(b"PK\x03\x04 truncated")
+    else:
+        _write_scores(
+            run / "scores.npz", "e2" if problem == "other evaluation" else "e1"
+        )
+    results = agg.load_results(tmp_path, "m", metric="ap_tieaware")
+    assert "ap_tieaware" not in results[0]["cross"]
+    out = capsys.readouterr().out
+    assert "Warning: m-fold1-seed42 cross" in out and "scores.npz" in out
+
+
+def test_a_pooled_fold_keeps_the_computed_mark(tmp_path, capsys):
+    for seed in (42, 43):
+        run = tmp_path / f"m-fold1-seed{seed}"
+        _write_results(run / "results.json")
+        _write_scores(run / "scores.npz")
+    rows = agg.load_results(
+        tmp_path, "m-fold*-seed*", pool_seeds=True, metric="ap_tieaware"
+    )
+    agg.print_metric_table("m", rows, "ap_tieaware")
+    assert "0.5000^" in capsys.readouterr().out
