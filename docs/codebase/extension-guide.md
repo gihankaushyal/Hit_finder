@@ -196,7 +196,7 @@ Add a metric that is computed alongside AP, AUC-ROC, and F1 after vote aggregati
   }
   ```
 
-- [ ] **3. Carry it into the result files.** `src/training/lodo.py` copies the keys in `SPLIT_RESULT_KEYS` (the four headline keys plus the recall-at-FPR keys, defined in `src/training/inference_results.py`) into the `cross` and `in_domain` blocks of `results.json`, and `summary_updates()` in the same file builds the `inference/*` W&B keys from `_SUMMARY_METRICS`. Add the new key to both, to the W&B logging in `lodo.py`, and note that the all-NaN path (`_nan_headline`, `HEADLINE_KEYS` in `benchmark.py`) covers the four headline keys only, and in `scripts/aggregate_lodo_results.py` if it should appear in the tables. Remember that an F1-style metric computed at the evaluated split's own optimum is a best-case figure (see [eval_protocol.md](../eval_protocol.md)).
+- [ ] **3. Carry it into the result files.** `src/training/lodo.py` copies the keys in `SPLIT_RESULT_KEYS` (the four headline keys, the recall-at-FPR keys and the tie-aware keys, defined in `src/training/inference_results.py`) into the `cross` and `in_domain` blocks of `results.json`, and `summary_updates()` in the same file builds the `inference/*` W&B keys from `_SUMMARY_METRICS`. Add the new key to both, to the W&B logging in `lodo.py`, and note that the all-NaN path (`_nan_headline`, `HEADLINE_KEYS` in `benchmark.py`) covers the four headline keys only, and in `scripts/aggregate_lodo_results.py` if it should appear in the tables. Remember that an F1-style metric computed at the evaluated split's own optimum is a best-case figure (see [eval_protocol.md](../eval_protocol.md)).
 
 - [ ] **4. Add test in `tests/test_evaluation.py`**
 

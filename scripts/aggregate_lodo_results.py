@@ -60,6 +60,8 @@ _UNREADABLE = (
     EOFError,
     RuntimeError,  # includes NotImplementedError, from a zip using an unknown method
     zipfile.BadZipFile,
+    TypeError,  # these two: a file that parses but has the wrong shape
+    AttributeError,
 )
 # How closely a score file must reproduce the stored ap to count as the same evaluation.
 _AP_MATCH_TOL = 1e-9
@@ -216,12 +218,13 @@ def _fill_metric_from_inference(data: dict, side: Path, metric: str) -> dict[str
         return {}
     try:
         extra = json.loads(side.read_text())
-    except (OSError, ValueError) as e:
-        return {s: f"{side.name}: {e}" for s in missing}
-    for s in missing:
-        if metric in extra.get(s, {}):
-            data.setdefault(s, {})[metric] = extra[s][metric]
-            data.setdefault(FROM_INFERENCE, []).append(s)
+        for s in missing:
+            if metric in extra.get(s, {}):
+                data.setdefault(s, {})[metric] = extra[s][metric]
+                data.setdefault(FROM_INFERENCE, []).append(s)
+    except _UNREADABLE as e:
+        left = [s for s in missing if metric not in data.get(s, {})]
+        return {s: f"{side.name}: {e}" for s in left}
     return {}
 
 

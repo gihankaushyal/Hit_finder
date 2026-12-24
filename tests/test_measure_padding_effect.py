@@ -44,6 +44,14 @@ def test_dropped_tiles_ignore_frames_that_keep_all_their_tiles():
     assert out["valid>=0.5"]["mean_tiles_dropped"] == 0.5
 
 
+def test_rescore_gives_ap_and_auc_under_their_own_names():
+    # every score tied, one hit in three frames: AP is the hit fraction, AUC is chance
+    scores, valid = [np.array([0.9])] * 3, [np.ones(1)] * 3
+    m = mpe.rescore(scores, valid, np.array([1, 0, 0]))["valid>=0.0"]
+    assert m["ap_tieaware"] == pytest.approx(1 / 3)
+    assert m["auc_tieaware"] == pytest.approx(0.5)
+
+
 def test_frame_smaller_than_a_tile_is_skipped_not_fatal():
     import torch
 

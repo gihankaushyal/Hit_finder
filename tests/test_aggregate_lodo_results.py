@@ -555,6 +555,7 @@ def test_each_warning_prints_under_its_own_table(tmp_path, capsys):
     first, second = out.index("## a  "), out.index("## b  ")
     assert first < out.index("no saved scores: a-fold1") < second
     assert second < out.index("Warning: b-fold1-seed42 cross")
+    assert "a-fold1" not in out[second:]
 
 
 @pytest.mark.parametrize("fold, ap", [(0, 1.0), (1, float("nan"))])
@@ -606,3 +607,48 @@ def test_score_arrays_that_are_not_one_dimensional_are_reported(
     rows, out = _table(tmp_path, capsys)
     assert "ap_tieaware" not in rows[0]["cross"]
     assert "scores.npz: y_true and scores are not 1-D arrays of one length" in out
+
+
+def _save_bare_array(path):
+    with open(path, "wb") as f:  # a .npy payload under a .npz name
+        np.save(f, np.zeros(3))
+
+
+@pytest.mark.parametrize(
+    "metric, name, damage",
+    [
+        ("ap_tieaware", "scores.npz", _save_bare_array),
+        ("ap_tieaware", "results.inference.json", lambda p: p.write_text("null")),
+        (
+            "ap_tieaware",
+            "results.inference.json",
+            lambda p: p.write_text('{"cross": null, "in_domain": null}'),
+        ),
+        ("recall_at_fpr_1e-2", "results.inference.json", lambda p: p.write_text("[]")),
+        (
+            "recall_at_fpr_1e-2",
+            "results.inference.json",
+            lambda p: p.write_text('{"cross": null, "in_domain": null}'),
+        ),
+    ],
+)
+def test_a_readable_file_of_the_wrong_shape_is_named_not_fatal(
+    tmp_path, capsys, metric, name, damage
+):
+    run = tmp_path / "m-fold1-seed42"
+    _write_results(run / "results.json")
+    damage(run / name)
+    rows, out = _table(tmp_path, capsys, metric)
+    assert metric not in rows[0]["cross"]
+    assert f"Warning: m-fold1-seed42 cross: {metric} not " in out
+    assert name in out
+
+
+def test_run_prefix_mode_prints_the_warnings_under_its_table(tmp_path, capsys):
+    run = tmp_path / "m-fold1-seed42"
+    _write_results(run / "results.json")
+    _write_scores(run / "scores.npz", evaluation_id="e2")
+    agg.main(["--checkpoints-dir", str(tmp_path), "--run-prefix", "m",
+              "--metric", "ap_tieaware"])  # fmt: skip
+    out = capsys.readouterr().out
+    assert out.index("## m  ") < out.index("Warning: m-fold1-seed42 cross")

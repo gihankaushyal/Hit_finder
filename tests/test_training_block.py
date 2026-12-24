@@ -37,6 +37,7 @@ RECALL = {
     k: 0.5 for k in RECALL_FPR_KEYS
 }  # only with return_test_metrics=True, as the real one
 TIEAWARE = {"ap_tieaware": 0.25, "auc_tieaware": 0.35}  # likewise
+TIEAWARE_CROSS = {"ap_tieaware": 0.45, "auc_tieaware": 0.55}  # the cross split's
 RUN_PREFIX = "resnet18-asymmetric-v2"
 RUN_NAME = f"{RUN_PREFIX}-fold1-seed42"
 
@@ -50,11 +51,12 @@ def _fake_scores() -> dict:
     }
 
 
-def _fake_test_agg(*a, **kw) -> dict:
+def _fake_test_agg(model, session_map, ids, **kw) -> dict:
     """run_patch_agg on a test split: METRICS, plus recall and scores when asked for."""
+    tieaware = TIEAWARE_CROSS if ids == ["s_cross"] else TIEAWARE
     return {
         **METRICS,
-        **({**RECALL, **TIEAWARE} if kw.get("return_test_metrics") else {}),
+        **({**RECALL, **tieaware} if kw.get("return_test_metrics") else {}),
         **({"scores": _fake_scores()} if kw.get("return_test_metrics") else {}),
     }
 
@@ -197,7 +199,7 @@ def run_fold(tmp_path, monkeypatch):
                 evaluations.append(1)
                 recall = {**RECALL, **TIEAWARE} if kw.get("return_test_metrics") else {}
                 return {**METRICS, **recall, "f1": next(scores), "threshold": 0.5}
-            return _fake_test_agg(**kw)
+            return _fake_test_agg(model, session_map, ids, **kw)
 
         monkeypatch.setattr(lodo, "run_patch_agg", fake_agg)
         lodo._train_fold(cfg=cfg, **{**_fold_args(), **kwargs})
@@ -244,6 +246,18 @@ class TestTrainFoldWritesTheTrainingBlock:
         assert "in_domain/max_recall_at_fpr_1e-2" in keys
         assert {"cross/ap_tieaware", "in_domain/auc_tieaware"} <= keys
         assert not any(k.startswith("val/") and "fpr" in k for k in keys)
+
+    def test_each_split_keeps_its_own_tieaware_values(self, run_fold, monkeypatch):
+        logged: list[dict] = []
+        monkeypatch.setattr(
+            sys.modules["wandb"], "log", lambda payload, **kw: logged.append(payload)
+        )
+        data, _ = run_fold(_cfg(epochs=1), [0.5])
+        payload = next(p for p in logged if "cross/ap_tieaware" in p)
+        for split, expected in (("cross", TIEAWARE_CROSS), ("in_domain", TIEAWARE)):
+            for key, value in expected.items():
+                assert data[split][key] == value
+                assert payload[f"{split}/{key}"] == value
 
     def test_a_run_that_trains_every_epoch(self, run_fold):
         data, n = run_fold(_cfg(epochs=4), [0.5, 0.6, 0.7, 0.8])
