@@ -10,7 +10,9 @@ from src.evaluation.metric_keys import RECALL_FPR_KEYS, RECALL_FPR_TARGETS
 
 __all__ = [
     "average_precision",
+    "average_precision_tieaware",
     "auc_roc",
+    "auc_roc_tieaware",
     "f1_at_optimal_threshold",
     "recall_at_fpr",
     "recall_at_fprs",
@@ -36,7 +38,7 @@ def average_precision(y_true: np.ndarray, y_score: np.ndarray) -> float:
     Tied scores are ordered by sample index (``np.argsort(kind='stable')[::-1]``,
     higher index first), so the value depends on sample order and can be above or
     below the tie-aware AP.  It therefore does not match sklearn's
-    ``average_precision_score`` on ties; ``benchmark._tie_aware_ap`` is the
+    ``average_precision_score`` on ties; ``average_precision_tieaware`` is the
     order-independent version.
 
     Returns 0.0 if there are no positive examples. Raises ValueError on a NaN or
@@ -82,6 +84,46 @@ def auc_roc(y_true: np.ndarray, y_score: np.ndarray) -> float:
     tpr = np.r_[0.0, np.cumsum(y_sorted) / n_pos]
     fpr = np.r_[0.0, np.cumsum(1 - y_sorted) / n_neg]
     return float(np.trapezoid(tpr, fpr))
+
+
+def average_precision_tieaware(y_true: np.ndarray, y_score: np.ndarray) -> float:
+    """Average precision with each group of tied scores taken as one threshold.
+
+    Unlike ``average_precision`` the value does not depend on sample order. Returns 0.0 if
+    there are no positive examples. Raises ValueError on a NaN or infinite score.
+    """
+    y_true = np.asarray(y_true, dtype=float)
+    y_score = np.asarray(y_score, dtype=float)
+    _require_finite(y_score, "average_precision_tieaware")
+    n_pos = y_true.sum()
+    if n_pos == 0:
+        return 0.0
+    order = np.argsort(-y_score, kind="stable")
+    y, s = y_true[order], y_score[order]
+    last = np.r_[s[1:] != s[:-1], True]  # end of each tie group
+    tp = np.cumsum(y)[last]
+    precision = tp / np.arange(1, len(y) + 1)[last]
+    return float(np.sum(precision * np.diff(tp / n_pos, prepend=0.0)))
+
+
+def auc_roc_tieaware(y_true: np.ndarray, y_score: np.ndarray) -> float:
+    """AUC-ROC from midranks: a tied positive/negative pair counts one half.
+
+    Returns 0.5 if all labels are the same class. Raises ValueError on a NaN or infinite
+    score.
+    """
+    y_true = np.asarray(y_true, dtype=float)
+    y_score = np.asarray(y_score, dtype=float)
+    _require_finite(y_score, "auc_roc_tieaware")
+    n_pos = int((y_true == 1).sum())
+    n_neg = len(y_true) - n_pos
+    if n_pos == 0 or n_neg == 0:
+        return 0.5
+    _, inverse, counts = np.unique(y_score, return_inverse=True, return_counts=True)
+    ends = np.cumsum(counts)
+    midrank = (ends - counts + 1 + ends) / 2.0
+    u = midrank[inverse][y_true == 1].sum() - n_pos * (n_pos + 1) / 2.0
+    return float(u / (n_pos * n_neg))
 
 
 def f1_at_optimal_threshold(

@@ -24,7 +24,9 @@ from src.evaluation.metrics import (
     RECALL_FPR_KEYS,
     RECALL_FPR_TARGETS,
     auc_roc,
+    auc_roc_tieaware,
     average_precision,
+    average_precision_tieaware,
     f1_at_optimal_threshold,
     recall_at_fpr,
     recall_at_fprs,
@@ -510,19 +512,42 @@ class TestBreakdownMetrics:
         assert np.isnan(m["ap_vote_tieaware"]) and np.isnan(m["pos_zero_vote_frac"])
 
     def test_tie_aware_metrics_hand_values(self):
-        from src.evaluation.benchmark import _tie_aware_ap, _tie_aware_auc
-
         y = np.array([1, 0, 1, 0])
         s = np.array([1.0, 0.0, 0.0, 0.0])  # one positive tied with both negatives
         # AUC: pos1 beats both negs (2) + pos2 ties both (2*0.5) = 3 of 4 pairs
-        assert _tie_aware_auc(y, s) == pytest.approx(0.75)
+        assert auc_roc_tieaware(y, s) == pytest.approx(0.75)
         # AP: threshold 1.0 -> P=1,R=0.5; threshold 0.0 -> P=0.5,R=1 => 0.5*1 + 0.5*0.5
-        assert _tie_aware_ap(y, s) == pytest.approx(0.75)
+        assert average_precision_tieaware(y, s) == pytest.approx(0.75)
+
+
+def test_tie_aware_ap_does_not_depend_on_sample_order():
+    y = np.array([1, 1, 0, 0])
+    s = np.full(4, 0.5)
+    assert average_precision_tieaware(y, s) == pytest.approx(0.5)
+    assert average_precision_tieaware(y[::-1], s) == pytest.approx(0.5)
+
+
+def test_tie_aware_metrics_equal_the_plain_ones_without_ties():
+    y = np.array([1, 0, 1, 0, 0])
+    s = np.array([0.9, 0.8, 0.7, 0.2, 0.1])
+    assert average_precision_tieaware(y, s) == pytest.approx(average_precision(y, s))
+    assert auc_roc_tieaware(y, s) == pytest.approx(auc_roc(y, s))
+
+
+def test_tie_aware_metrics_with_one_class_follow_the_plain_ones():
+    s = np.array([0.5, 0.2])
+    assert average_precision_tieaware(np.array([0, 0]), s) == 0.0
+    assert auc_roc_tieaware(np.array([0, 0]), s) == 0.5
+    assert auc_roc_tieaware(np.array([1, 1]), s) == 0.5
+
+
+@pytest.mark.parametrize("metric", [average_precision_tieaware, auc_roc_tieaware])
+def test_tie_aware_metrics_reject_a_non_finite_score(metric):
+    with pytest.raises(ValueError, match="non-finite"):
+        metric(np.array([1, 0]), np.array([np.nan, 0.1]))
 
 
 def test_tie_aware_auc_matches_pairwise_count_on_heavily_tied_scores():
-    from src.evaluation.benchmark import _tie_aware_auc
-
     rng = np.random.default_rng(0)
     y = (rng.random(400) < 0.3).astype(float)
     s = rng.integers(0, 6, 400) / 5.0  # vote-like: few distinct values
@@ -530,7 +555,7 @@ def test_tie_aware_auc_matches_pairwise_count_on_heavily_tied_scores():
     brute = (
         (pos[:, None] > neg[None, :]).sum() + 0.5 * (pos[:, None] == neg[None, :]).sum()
     ) / (len(pos) * len(neg))
-    assert _tie_aware_auc(y, s) == pytest.approx(brute)
+    assert auc_roc_tieaware(y, s) == pytest.approx(brute)
 
 
 def _recall_at_fpr_by_scan(y_true, y_score, target):

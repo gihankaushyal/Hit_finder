@@ -37,10 +37,12 @@ from src.evaluation.benchmark import (  # noqa: E402
     SPLIT_IN_DOMAIN_TEST,
     SPLIT_VAL,
     VOTE_SCORE_THRESHOLD,
-    _tie_aware_ap,
-    _tie_aware_auc,
     build_lodo_folds,
     build_session_stratified_split,
+)
+from src.evaluation.metrics import (  # noqa: E402
+    auc_roc_tieaware,
+    average_precision_tieaware,
 )
 from src.models.ssl import build_ssl_classifier  # noqa: E402
 from src.models.supervised import build_supervised_model  # noqa: E402
@@ -87,8 +89,8 @@ def rescore(
     for thr in VALID_THRESHOLDS:
         vote = vote_scores(tile_scores, tile_valid, thr)
         result[f"valid>={thr}"] = {
-            "ap_tieaware": _tie_aware_ap(labels, vote),
-            "auc_tieaware": _tie_aware_auc(labels, vote),
+            "ap_tieaware": average_precision_tieaware(labels, vote),
+            "auc_tieaware": auc_roc_tieaware(labels, vote),
             "n_distinct_scores": int(len(np.unique(vote))),
             # a frame with no qualifying tile keeps all of them (see vote_scores), so drops none
             "mean_tiles_dropped": float(

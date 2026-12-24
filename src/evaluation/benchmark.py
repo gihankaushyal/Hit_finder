@@ -16,7 +16,9 @@ from torch.utils.data import DataLoader
 from src.evaluation.metrics import (
     RECALL_FPR_TARGETS,
     auc_roc,
+    auc_roc_tieaware,
     average_precision,
+    average_precision_tieaware,
     f1_at_optimal_threshold,
     recall_at_fprs,
 )
@@ -524,31 +526,6 @@ def _recall_metrics(
     return out
 
 
-def _tie_aware_ap(y_true: np.ndarray, y_score: np.ndarray) -> float:
-    """AP with each distinct score as one threshold (equals sklearn's average_precision_score)."""
-    order = np.argsort(-y_score, kind="stable")
-    y, sc = y_true[order], y_score[order]
-    tp = np.cumsum(y)
-    last_of_group = np.r_[sc[1:] != sc[:-1], True]
-    tp_g, n_g = tp[last_of_group], (np.arange(len(y)) + 1)[last_of_group]
-    precision, recall = tp_g / n_g, tp_g / y.sum()
-    return float(np.sum(precision * np.diff(recall, prepend=0.0)))
-
-
-def _tie_aware_auc(y_true: np.ndarray, y_score: np.ndarray) -> float:
-    """ROC AUC where tied pos/neg pairs count 0.5 (Mann-Whitney)."""
-    n_pos = int((y_true == 1).sum())
-    n_neg = len(y_true) - n_pos
-    # Midranks (tied scores share their average rank) give the Mann-Whitney U in
-    # O(n log n) memory-flat time, equal to counting tied pairs as 0.5.
-    _, inverse, counts = np.unique(y_score, return_inverse=True, return_counts=True)
-    ends = np.cumsum(counts)
-    midrank = (ends - counts + 1 + ends) / 2.0
-    ranks = midrank[inverse]
-    u = ranks[y_true == 1].sum() - n_pos * (n_pos + 1) / 2.0
-    return float(u / (n_pos * n_neg))
-
-
 def _breakdown_metrics(
     y_true: np.ndarray, vote: np.ndarray, max_score: np.ndarray
 ) -> dict[str, float]:
@@ -585,10 +562,12 @@ def _breakdown_metrics(
     return {
         "pos_zero_vote_frac": float((vote[pos] == 0).mean()) if pos_ok else nan,
         "neg_any_vote_frac": float((vote[neg] > 0).mean()) if neg_ok else nan,
-        "ap_max": _tie_aware_ap(y_true, max_score) if max_ok else nan,
-        "auc_max": _tie_aware_auc(y_true, max_score) if max_ok else nan,
-        "ap_vote_tieaware": _tie_aware_ap(y_true, vote) if vote_ok else nan,
-        "auc_vote_tieaware": _tie_aware_auc(y_true, vote) if vote_ok else nan,
+        "ap_max": average_precision_tieaware(y_true, max_score) if max_ok else nan,
+        "auc_max": auc_roc_tieaware(y_true, max_score) if max_ok else nan,
+        "ap_vote_tieaware": (
+            average_precision_tieaware(y_true, vote) if vote_ok else nan
+        ),
+        "auc_vote_tieaware": auc_roc_tieaware(y_true, vote) if vote_ok else nan,
         "pos_vote_mean": float(vote[pos].mean()) if pos_ok else nan,
         "neg_max_mean": float(max_score[neg].mean()) if neg.any() else nan,
     }
