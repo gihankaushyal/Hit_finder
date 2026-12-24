@@ -20,6 +20,7 @@ import re
 import sys
 import zipfile
 from collections.abc import Callable
+from functools import partial
 from pathlib import Path
 
 import numpy as np
@@ -51,10 +52,14 @@ _FROM_SCORES = {
     "ap_tieaware": average_precision_tieaware,
     "auc_tieaware": auc_roc_tieaware,
 }
-# Each result file with the score file the same evaluation wrote, in order of preference.
-_SCORE_SOURCES = (
-    (RESULTS_NAME, SCORES_NAME),
-    (INFERENCE_RESULTS_NAME, INFERENCE_SCORES_NAME),
+# What a damaged or foreign result or score file can raise while being read and scored.
+_UNREADABLE = (
+    OSError,
+    ValueError,
+    KeyError,
+    EOFError,
+    RuntimeError,  # includes NotImplementedError, from a zip using an unknown method
+    zipfile.BadZipFile,
 )
 # How closely a score file must reproduce the stored ap to count as the same evaluation.
 _AP_MATCH_TOL = 1e-9
@@ -128,6 +133,7 @@ def load_results(
     run_prefix: str,
     pool_seeds: bool = False,
     metric: str | None = None,
+    notes: list[str] | None = None,
 ) -> list[dict]:
     """Load results.json for every fold of one run group (see discover_prefixes).
 
@@ -135,9 +141,12 @@ def load_results(
     exactly one seed (a legacy "seed*" key means the default seed, as it did before seeds existed).
     metric: a split key that results.json may lack (a run evaluated before the key existed);
     it is then taken from results.inference.json, and only that key. A tie-aware metric
-    that neither file has is computed from the saved scores. A tie-aware value from the
-    --inference-only side is used only if that pass reproduced the ap in results.json.
+    is instead taken from the first of: the run's saved scores, results.inference.json,
+    the scores of the --inference-only pass; the last two only if that pass reproduced
+    the ap in results.json.
+    notes: collects the warnings about `metric`; they are printed at once when None.
     """
+    warn = print if notes is None else notes.append
     key = _KEY_RE.match(run_prefix)
     prefix = key.group("prefix")
     seed = key.group("seed")
@@ -155,14 +164,6 @@ def load_results(
             continue
         with open(path) as f:
             data = json.load(f)
-        if metric is not None:
-            rejected = _fill_metric_from_inference(
-                data, path.with_name(INFERENCE_RESULTS_NAME), metric
-            )
-            if metric in _FROM_SCORES and _fill_metric_from_scores(
-                data, path.parent, metric, rejected
-            ):
-                without_scores.append(path.parent.name)
         fold_id = data.get("fold_id")
         if fold_id not in DETECTOR_ORDER:
             continue
@@ -173,9 +174,20 @@ def load_results(
         ):
             print(f"  Warning: fold {fold_id} has NaN metrics — skipping.")
             continue
+        if metric in _FROM_SCORES:
+            if _fill_tieaware_metric(data, path.parent, metric, warn):
+                without_scores.append(path.parent.name)
+        elif metric is not None:
+            side = path.with_name(INFERENCE_RESULTS_NAME)
+            unread = _fill_metric_from_inference(data, side, metric)
+            for split, reason in unread.items():
+                warn(
+                    f"  Warning: {path.parent.name} {split}: {metric} not read"
+                    f" ({reason})."
+                )
         results.append(data)
     if without_scores:
-        print(
+        warn(
             f"  Warning: {metric} not computed, no saved scores:"
             f" {', '.join(without_scores)}."
         )
@@ -187,113 +199,151 @@ def load_results(
 def _require_same_ap(ap: float, expected: float, source: str, name: str) -> None:
     """ValueError unless two ap values can come from the same scores (NaN never does)."""
     if not abs(ap - expected) <= _AP_MATCH_TOL:
-        raise ValueError(f"{source} ap {ap:.6f}, {name} {expected:.6f}")
+        raise ValueError(f"{source} ap {ap:.12g}, {name} {expected:.12g}")
 
 
 def _split_ap(data: dict, split: str) -> float:
     return data.get(split, {}).get("ap", float("nan"))
 
 
-def _fill_metric_from_inference(
-    data: dict, side: Path, metric: str
-) -> dict[str, list[str]]:
+def _fill_metric_from_inference(data: dict, side: Path, metric: str) -> dict[str, str]:
     """Copy `metric` into data's splits from the inference side file where data lacks it.
 
-    A tie-aware value is copied only if that pass has the same ap as data.
-    Returns, per split, why a value the side file has was not copied.
+    Returns, per split left without it, why the side file could not be read.
     """
-    rejected: dict[str, list[str]] = {}
     missing = [s for s in _SPLITS if metric not in data.get(s, {})]
     if not missing or not side.exists():
-        return rejected
-    extra = json.loads(side.read_text())
+        return {}
+    try:
+        extra = json.loads(side.read_text())
+    except (OSError, ValueError) as e:
+        return {s: f"{side.name}: {e}" for s in missing}
     for s in missing:
-        if metric not in extra.get(s, {}):
-            continue
-        if metric in _FROM_SCORES:
-            try:
-                _require_same_ap(
-                    _split_ap(extra, s),
-                    _split_ap(data, s),
-                    f"{side.name} has",
-                    RESULTS_NAME,
-                )
-            except ValueError as e:
-                rejected[s] = [str(e)]
-                continue
-        data.setdefault(s, {})[metric] = extra[s][metric]
-        data.setdefault(FROM_INFERENCE, []).append(s)
-    return rejected
+        if metric in extra.get(s, {}):
+            data.setdefault(s, {})[metric] = extra[s][metric]
+            data.setdefault(FROM_INFERENCE, []).append(s)
+    return {}
 
 
-def _metric_from_scores(
-    results_path: Path,
-    scores_path: Path,
+def _value_from_scores(
+    run_dir: Path,
+    results_name: str,
+    scores_name: str,
     split: str,
     compute: Callable,
     run_ap: float,
-) -> float:
-    """`compute` on one split's saved scores; ValueError unless they are the run's.
+) -> float | None:
+    """`compute` on one split's saved scores, or None without a score file.
 
-    The score file must carry its result file's evaluation_id (or neither has one) and
-    reproduce that file's ap, which must equal run_ap, the ap in results.json.
+    ValueError unless the score file carries its result file's evaluation_id (or neither
+    has one) and reproduces that file's ap, which must equal run_ap, the ap in
+    results.json.
     """
+    results_path, scores_path = run_dir / results_name, run_dir / scores_name
+    if not scores_path.exists():
+        return None
+    if not results_path.exists():
+        raise ValueError(f"{results_name} is missing")
     results = json.loads(results_path.read_text())
     with np.load(scores_path) as z:
         file_id = str(z["evaluation_id"]) if "evaluation_id" in z.files else None
         if file_id != results.get("evaluation_id"):
-            raise ValueError(f"evaluation_id differs from {results_path.name}")
+            raise ValueError(f"evaluation_id differs from {results_name}")
         y_true = z[f"{split}_y_true"].astype(int)
         y_score = z[f"{split}_{str(z['aggregation'])}"]
+    if y_true.shape != y_score.shape:
+        raise ValueError("y_true and scores differ in shape")
     ap = average_precision(y_true, y_score)
+    _require_same_ap(ap, _split_ap(results, split), "the scores give", results_name)
     _require_same_ap(
-        ap, _split_ap(results, split), "the scores give", results_path.name
-    )
-    _require_same_ap(
-        _split_ap(results, split), run_ap, f"{results_path.name} has", RESULTS_NAME
+        _split_ap(results, split), run_ap, f"{results_name} has", RESULTS_NAME
     )
     return compute(y_true, y_score)
 
 
-def _fill_metric_from_scores(
-    data: dict, run_dir: Path, metric: str, rejected: dict[str, list[str]]
-) -> bool:
-    """Compute a tie-aware `metric` for the splits neither result file supplied.
+def _stored_inference_value(
+    run_dir: Path, split: str, metric: str, run_ap: float
+) -> float | None:
+    """One split's `metric` as the --inference-only pass stored it, or None without one.
 
-    A score file is used only if it matches (see _metric_from_scores). Every rejection,
-    including those passed in as `rejected`, is printed, whether or not another file
-    served the split. Returns True if a split is left without the metric and there was
-    no score file to reject.
+    ValueError unless that pass has run_ap, the ap in results.json.
     """
+    side = run_dir / INFERENCE_RESULTS_NAME
+    if not side.exists():
+        return None
+    extra = json.loads(side.read_text())
+    if metric not in extra.get(split, {}):
+        return None
+    _require_same_ap(_split_ap(extra, split), run_ap, "its", RESULTS_NAME)
+    return extra[split][metric]
+
+
+def _fill_tieaware_metric(
+    data: dict, run_dir: Path, metric: str, warn: Callable[[str], object]
+) -> bool:
+    """Supply a tie-aware `metric` for the splits results.json lacks it for.
+
+    Every file rejected on the way is reported, whether or not a later one served the
+    split. Returns True if a split is left without the metric and no file was rejected.
+    """
+    compute = _FROM_SCORES[metric]
     unexplained = False
     for split in _SPLITS:
-        problems = list(rejected.get(split, []))
-        used = "the --inference-only pass" if metric in data.get(split, {}) else None
-        for results_name, scores_name in _SCORE_SOURCES:
-            if used:
-                break
-            results_path, scores_path = run_dir / results_name, run_dir / scores_name
-            if not (results_path.exists() and scores_path.exists()):
-                continue
-            try:
-                value = _metric_from_scores(
-                    results_path,
-                    scores_path,
+        if metric in data.get(split, {}):
+            continue
+        run_ap = _split_ap(data, split)
+        # (file, its reader, the marks its value gets), in order of preference
+        sources = (
+            (
+                SCORES_NAME,
+                partial(
+                    _value_from_scores,
+                    run_dir,
+                    RESULTS_NAME,
+                    SCORES_NAME,
                     split,
-                    _FROM_SCORES[metric],
-                    _split_ap(data, split),
-                )
-            except (OSError, ValueError, KeyError, EOFError, zipfile.BadZipFile) as e:
-                problems.append(f"{scores_name}: {e}")
+                    compute,
+                    run_ap,
+                ),
+                (COMPUTED,),
+            ),
+            (
+                INFERENCE_RESULTS_NAME,
+                partial(_stored_inference_value, run_dir, split, metric, run_ap),
+                (FROM_INFERENCE,),
+            ),
+            (
+                INFERENCE_SCORES_NAME,
+                partial(
+                    _value_from_scores,
+                    run_dir,
+                    INFERENCE_RESULTS_NAME,
+                    INFERENCE_SCORES_NAME,
+                    split,
+                    compute,
+                    run_ap,
+                ),
+                (COMPUTED, FROM_INFERENCE),
+            ),
+        )
+        problems: list[str] = []
+        used = None
+        for name, read, marks in sources:
+            try:
+                value = read()
+            except _UNREADABLE as e:
+                problems.append(f"{name}: {e}")
                 continue
-            used = scores_name
+            if value is None:
+                continue
             data.setdefault(split, {})[metric] = value
-            data.setdefault(COMPUTED, []).append(split)
-            if results_name == INFERENCE_RESULTS_NAME:
-                data.setdefault(FROM_INFERENCE, []).append(split)
+            for mark in marks:
+                data.setdefault(mark, []).append(split)
+            used = name
+            break
         if problems:
             outcome = f"taken from {used}" if used else "not computed"
-            print(
+            warn(
                 f"  Warning: {run_dir.name} {split}: {metric} {outcome}"
                 f" ({'; '.join(problems)})."
             )
@@ -395,16 +445,18 @@ def print_variant_table(label: str, results: list[dict]) -> tuple[float, float]:
 
 
 def print_metric_table(
-    label: str, results: list[dict], metric: str
+    label: str, results: list[dict], metric: str, notes: list[str] | None = None
 ) -> tuple[float, float, int]:
     """One variant's table for a single metric (cross and in-domain); n/a where missing.
 
     A value from an --inference-only pass is marked with "*", one computed from the saved
     scores with "^" (for pooled seeds: at least one seed's value); a pooled value from
-    fewer seeds than the fold has with "+".
+    fewer seeds than the fold has with "+". notes (from load_results) go under the heading.
     Returns (mean, std, number of folds) of the cross value over the folds that have it.
     """
     print(f"\n## {label}  ({metric})")
+    for note in notes or []:
+        print(note)
     print(f"{'Fold':<6} {'Held-out':<14} {'Cross':>9} {'ID':>9}")
     print("-" * 41)
 
@@ -558,18 +610,20 @@ def main(argv: list[str] | None = None):
         help=(
             "Tabulate one key of the cross / in_domain blocks (for example "
             "recall_at_fpr_1e-3) instead of AP/AUC/F1. Read from results.inference.json "
-            "when results.json lacks it (marked *); n/a where neither has it. "
-            "ap_tieaware and auc_tieaware are then computed from the saved scores "
-            "(marked ^), and an --inference-only value is used only if that pass "
-            "reproduced the ap in results.json."
+            "when results.json lacks it (marked *); n/a where no source has it. "
+            "ap_tieaware and auc_tieaware are computed from the run's saved scores "
+            "(marked ^) before the --inference-only pass is considered, and that pass "
+            "is used only if it reproduced the ap in results.json."
         ),
     )
     args = parser.parse_args(argv)
 
-    def print_table(label: str, results: list[dict]) -> tuple[float, float, int | None]:
+    def print_table(
+        label: str, results: list[dict], notes: list[str]
+    ) -> tuple[float, float, int | None]:
         if args.metric is None:
             return (*print_variant_table(label, results), None)
-        return print_metric_table(label, results, args.metric)
+        return print_metric_table(label, results, args.metric, notes)
 
     if args.run_prefix is not None:
         # Single-variant mode: original behavior, bypasses the menu entirely.
@@ -578,13 +632,14 @@ def main(argv: list[str] | None = None):
             + ("" if _GROUP_SEP in args.run_prefix else _GROUP_SEP + DEFAULT_SEED)
             + "/results.json\n"
         )
+        notes: list[str] = []
         results = load_results(
-            args.checkpoints_dir, args.run_prefix, args.pool_seeds, args.metric
+            args.checkpoints_dir, args.run_prefix, args.pool_seeds, args.metric, notes
         )
         if not results:
             print("No completed fold results found.")
             return
-        print_table(args.run_prefix, results)
+        print_table(args.run_prefix, results, notes)
         return
 
     menu = build_menu(args.checkpoints_dir, args.pool_seeds)
@@ -601,13 +656,14 @@ def main(argv: list[str] | None = None):
     for i in indices:
         key, label, is_live = menu[i - 1]
         if is_live:
+            notes = []
             results = load_results(
-                args.checkpoints_dir, key, args.pool_seeds, args.metric
+                args.checkpoints_dir, key, args.pool_seeds, args.metric, notes
             )
             if not results:
                 print(f"\n## {label}\n  No completed fold results found — skipping.")
                 continue
-            ap_mu, ap_sd, n_folds = print_table(key, results)
+            ap_mu, ap_sd, n_folds = print_table(key, results, notes)
         elif args.metric is not None:
             print(f"\n## {label}\n  Doc-only baseline has no {args.metric} — skipping.")
             continue

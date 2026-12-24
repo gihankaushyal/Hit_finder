@@ -334,7 +334,7 @@ def test_an_inference_pass_with_another_ap_is_not_used(tmp_path, capsys, source)
     rows, out = _table(tmp_path, capsys)
     assert "ap_tieaware" not in rows[0]["cross"] and "n/a" in out
     assert "Warning: m-fold1-seed42 cross: ap_tieaware not computed" in out
-    assert "ap 1.000000, results.json 0.900000" in out
+    assert "ap 1, results.json 0.9" in out
 
 
 def test_a_stored_inference_value_with_the_same_ap_is_copied(tmp_path, capsys):
@@ -418,3 +418,177 @@ def test_a_pooled_row_says_that_its_marks_can_come_from_different_seeds(
     agg.print_metric_table("m", rows, "ap_tieaware")
     out = capsys.readouterr().out
     assert "0.5000*^" in out and "may come from different seeds" in out
+
+
+@pytest.mark.parametrize("bad, good", [("cross", "in_domain"), ("in_domain", "cross")])
+def test_the_ap_guard_on_stored_values_works_per_split(tmp_path, capsys, bad, good):
+    run = tmp_path / "m-fold1-seed42"
+    _write_results(run / "results.json")
+    record = json.loads((run / "results.json").read_text())
+    record[bad]["ap"] = 0.9
+    (run / "results.json").write_text(json.dumps(record))
+    _write_results(run / "results.inference.json", ap_tieaware=0.7)
+    rows, out = _table(tmp_path, capsys)
+    assert "ap_tieaware" not in rows[0][bad]
+    assert rows[0][good]["ap_tieaware"] == 0.7
+    assert f"Warning: m-fold1-seed42 {bad}: ap_tieaware not computed" in out
+
+
+def test_a_nan_ap_never_matches(tmp_path, capsys):
+    run = tmp_path / "m-fold1-seed42"
+    _write_results(run / "results.json", in_domain_ap=float("nan"))
+    _write_results(run / "results.inference.json", ap_tieaware=0.7)
+    rows, out = _table(tmp_path, capsys)
+    assert "ap_tieaware" not in rows[0]["in_domain"]
+    assert "Warning: m-fold1-seed42 in_domain" in out
+
+
+def test_the_runs_own_scores_win_over_a_stored_inference_value(tmp_path, capsys):
+    run = tmp_path / "m-fold1-seed42"
+    _write_results(run / "results.json")
+    _write_results(run / "results.inference.json", ap_tieaware=1.0)
+    _write_scores(run / "scores.npz")  # tie-aware AP 0.5, same ap as the side file
+    rows, out = _table(tmp_path, capsys)
+    assert rows[0]["cross"]["ap_tieaware"] == 0.5
+    assert "0.5000^" in out and "*^" not in out and "Warning" not in out
+
+
+def test_a_stored_inference_value_wins_over_the_inference_scores(tmp_path):
+    run = tmp_path / "m-fold1-seed42"
+    _write_results(run / "results.json")
+    _write_results(run / "results.inference.json", ap_tieaware=0.7)
+    _write_scores(run / "scores.inference.npz")
+    rows = agg.load_results(tmp_path, "m", metric="ap_tieaware")
+    assert rows[0]["cross"]["ap_tieaware"] == 0.7
+    assert agg.COMPUTED not in rows[0]
+
+
+@pytest.mark.parametrize("metric", ["ap_tieaware", "recall_at_fpr_1e-2"])
+def test_an_unreadable_inference_results_file_is_reported_not_fatal(
+    tmp_path, capsys, metric
+):
+    run = tmp_path / "m-fold1-seed42"
+    _write_results(run / "results.json")
+    (run / "results.inference.json").write_text("{")
+    rows, out = _table(tmp_path, capsys, metric)
+    assert metric not in rows[0]["cross"]
+    assert f"Warning: m-fold1-seed42 cross: {metric} not" in out
+    assert "results.inference.json:" in out
+
+
+def test_own_scores_serve_a_run_with_an_unreadable_side_file(tmp_path, capsys):
+    run = tmp_path / "m-fold1-seed42"
+    _write_results(run / "results.json")
+    (run / "results.inference.json").write_text("{")
+    _write_scores(run / "scores.npz")
+    rows, out = _table(tmp_path, capsys)
+    assert rows[0]["cross"]["ap_tieaware"] == 0.5
+
+
+@pytest.mark.parametrize("y_true", [[1], [0, 1, 1]])
+def test_labels_and_scores_of_different_lengths_are_rejected(tmp_path, capsys, y_true):
+    run = tmp_path / "m-fold1-seed42"
+    _write_results(run / "results.json")
+    frames = (y_true, [0.5, 0.5])
+    _write_scores(run / "scores.npz", cross=frames, in_domain=frames)
+    rows, out = _table(tmp_path, capsys)
+    assert "ap_tieaware" not in rows[0]["cross"]
+    assert "scores.npz: y_true and scores differ in shape" in out
+
+
+def test_a_score_file_without_an_aggregation_name_is_reported(tmp_path, capsys):
+    run = tmp_path / "m-fold1-seed42"
+    _write_results(run / "results.json")
+    split = {"y_true": np.array([0, 1]), "vote": np.array([0.5, 0.5])}
+    write_scores(run / "scores.npz", {"cross": split, "in_domain": split},
+                 evaluation_id="e1")  # fmt: skip
+    _, out = _table(tmp_path, capsys)
+    assert "Warning: m-fold1-seed42 cross" in out and "aggregation" in out
+
+
+def test_a_score_path_that_cannot_be_opened_is_reported(tmp_path, capsys):
+    run = tmp_path / "m-fold1-seed42"
+    _write_results(run / "results.json")
+    (run / "scores.npz").mkdir()
+    _, out = _table(tmp_path, capsys)
+    assert "Warning: m-fold1-seed42 cross" in out and "scores.npz:" in out
+
+
+@pytest.mark.parametrize("error", [RuntimeError, NotImplementedError])
+def test_a_zip_that_cannot_be_decoded_is_reported(tmp_path, capsys, monkeypatch, error):
+    run = tmp_path / "m-fold1-seed42"
+    _write_results(run / "results.json")
+    _write_scores(run / "scores.npz")
+
+    def fail(*args, **kwargs):
+        raise error("cannot decode")
+
+    monkeypatch.setattr(agg.np, "load", fail)
+    _, out = _table(tmp_path, capsys)
+    assert "scores.npz: cannot decode" in out
+
+
+def test_a_small_ap_mismatch_prints_two_different_numbers(tmp_path, capsys):
+    run = tmp_path / "m-fold1-seed42"
+    _write_results(run / "results.json", ap=1 - 1e-8)
+    _write_scores(run / "scores.npz")
+    _, out = _table(tmp_path, capsys)
+    assert "the scores give ap 1, results.json 0.99999999" in out
+
+
+def test_inference_scores_without_their_results_file_are_reported(tmp_path, capsys):
+    run = tmp_path / "m-fold1-seed42"
+    _write_results(run / "results.json")
+    _write_scores(run / "scores.inference.npz")
+    _, out = _table(tmp_path, capsys)
+    assert "scores.inference.npz: results.inference.json is missing" in out
+    assert "no saved scores" not in out
+
+
+def test_each_warning_prints_under_its_own_table(tmp_path, capsys):
+    for prefix in ("a", "b"):
+        _write_results(tmp_path / f"{prefix}-fold1-seed42" / "results.json")
+    _write_scores(tmp_path / "b-fold1-seed42" / "scores.npz", evaluation_id="e2")
+    agg.main(["--checkpoints-dir", str(tmp_path), "--select", "1,2",
+              "--metric", "ap_tieaware"])  # fmt: skip
+    out = capsys.readouterr().out
+    first, second = out.index("## a  "), out.index("## b  ")
+    assert first < out.index("no saved scores: a-fold1") < second
+    assert second < out.index("Warning: b-fold1-seed42 cross")
+
+
+@pytest.mark.parametrize("fold, ap", [(0, 1.0), (1, float("nan"))])
+def test_a_skipped_run_reports_nothing_about_the_metric(tmp_path, capsys, fold, ap):
+    run = tmp_path / "m-fold1-seed42"
+    _write_results(run / "results.json", ap=ap)
+    record = json.loads((run / "results.json").read_text())
+    record["fold_id"] = fold
+    (run / "results.json").write_text(json.dumps(record))
+    assert agg.load_results(tmp_path, "m", metric="ap_tieaware") == []
+    assert "ap_tieaware" not in capsys.readouterr().out
+
+
+def test_a_run_missing_the_value_in_one_split_is_named(tmp_path, capsys):
+    run = tmp_path / "m-fold1-seed42"
+    _write_results(run / "results.json")
+    record = json.loads((run / "results.json").read_text())
+    record["in_domain"]["ap_tieaware"] = 0.7
+    (run / "results.json").write_text(json.dumps(record))
+    _, out = _table(tmp_path, capsys)
+    assert "no saved scores: m-fold1-seed42" in out
+
+
+def test_an_unpooled_table_has_no_pooled_note(tmp_path, capsys):
+    run = tmp_path / "m-fold1-seed42"
+    _write_results(run / "results.json")
+    _write_scores(run / "scores.npz")
+    _, out = _table(tmp_path, capsys)
+    assert "^" in out and "different seeds" not in out
+
+
+def test_a_pooled_row_with_only_copied_values_has_the_note(tmp_path, capsys):
+    run = tmp_path / "m-fold1-seed42"
+    _write_results(run / "results.json")
+    _write_results(run / "results.inference.json", ap_tieaware=0.7)
+    _, out = _table(tmp_path, capsys, pool_seeds=True)
+    assert "0.7000*" in out and "may come from different seeds" in out
