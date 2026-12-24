@@ -1,4 +1,4 @@
-"""Names of the recall-at-fixed-FPR metrics, free of heavy imports.
+"""Names of the result-file metrics, free of heavy imports.
 
 src/training/inference_results.py (imported by wandb_identity, which must not pull in
 numpy or torch) needs the keys; metrics.py computes them and re-exports these names.
@@ -20,3 +20,5 @@ RECALL_FPR_KEYS: tuple[str, ...] = tuple(
         f"max_fpr_at_fpr_{t}",
     )
 )
+# Tie-aware AP and AUC per split, on the aggregation score (tied scores as one group).
+TIEAWARE_KEYS: tuple[str, ...] = ("ap_tieaware", "auc_tieaware")

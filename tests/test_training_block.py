@@ -36,6 +36,7 @@ METRICS = {
 RECALL = {
     k: 0.5 for k in RECALL_FPR_KEYS
 }  # only with return_test_metrics=True, as the real one
+TIEAWARE = {"ap_tieaware": 0.25, "auc_tieaware": 0.35}  # likewise
 RUN_PREFIX = "resnet18-asymmetric-v2"
 RUN_NAME = f"{RUN_PREFIX}-fold1-seed42"
 
@@ -53,7 +54,7 @@ def _fake_test_agg(*a, **kw) -> dict:
     """run_patch_agg on a test split: METRICS, plus recall and scores when asked for."""
     return {
         **METRICS,
-        **(RECALL if kw.get("return_test_metrics") else {}),
+        **({**RECALL, **TIEAWARE} if kw.get("return_test_metrics") else {}),
         **({"scores": _fake_scores()} if kw.get("return_test_metrics") else {}),
     }
 
@@ -194,7 +195,7 @@ def run_fold(tmp_path, monkeypatch):
         def fake_agg(model, session_map, ids, **kw):
             if ids == ["s_val"]:
                 evaluations.append(1)
-                recall = RECALL if kw.get("return_test_metrics") else {}
+                recall = {**RECALL, **TIEAWARE} if kw.get("return_test_metrics") else {}
                 return {**METRICS, **recall, "f1": next(scores), "threshold": 0.5}
             return _fake_test_agg(**kw)
 
@@ -241,6 +242,7 @@ class TestTrainFoldWritesTheTrainingBlock:
         keys = {k for payload in logged for k in payload}
         assert "cross/recall_at_fpr_1e-3" in keys
         assert "in_domain/max_recall_at_fpr_1e-2" in keys
+        assert {"cross/ap_tieaware", "in_domain/auc_tieaware"} <= keys
         assert not any(k.startswith("val/") and "fpr" in k for k in keys)
 
     def test_a_run_that_trains_every_epoch(self, run_fold):

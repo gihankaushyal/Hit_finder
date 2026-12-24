@@ -12,7 +12,7 @@ import math
 import os
 from pathlib import Path
 
-from src.evaluation.metric_keys import RECALL_FPR_KEYS
+from src.evaluation.metric_keys import RECALL_FPR_KEYS, TIEAWARE_KEYS
 
 RESULTS_NAME = "results.json"
 INFERENCE_RESULTS_NAME = "results.inference.json"
@@ -26,6 +26,7 @@ SPLIT_RESULT_KEYS: tuple[str, ...] = (
     "f1",
     "threshold",
     *RECALL_FPR_KEYS,
+    *TIEAWARE_KEYS,
 )
 WANDB_OFF_MODES = frozenset({"offline", "disabled"})
 WANDB_API_TIMEOUT_S = 60
@@ -43,7 +44,7 @@ _SUMMARY_METRICS = {
     "auc": "auc_roc",
     "f1": "f1",
     "threshold": "threshold",
-    **{k: k for k in RECALL_FPR_KEYS},
+    **{k: k for k in (*RECALL_FPR_KEYS, *TIEAWARE_KEYS)},
 }
 
 

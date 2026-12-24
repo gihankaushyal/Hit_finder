@@ -13,6 +13,7 @@ import numpy as np
 import torch
 from torch.utils.data import DataLoader
 
+from src.evaluation.metric_keys import TIEAWARE_KEYS
 from src.evaluation.metrics import (
     RECALL_FPR_TARGETS,
     auc_roc,
@@ -278,7 +279,8 @@ def run_patch_agg(
         return_breakdown: Also return diagnostics for why the frame score moves
             (see `_breakdown_metrics`). Off by default so callers and results.json
             are unchanged.
-        return_test_metrics: For the test splits. Also return recall at each fixed
+        return_test_metrics: For the test splits. Also return the tie-aware AP and
+            AUC of the aggregation score (`TIEAWARE_KEYS`), recall at each fixed
             FPR (`RECALL_FPR_KEYS`), on the aggregation score and on the max-tile
             score, and, under "scores", the per-frame labels, vote and max-tile scores
             (both computed whatever the aggregation) and session ids as numpy arrays,
@@ -287,8 +289,8 @@ def run_patch_agg(
 
     Returns:
         dict with keys: ap, auc_roc, f1, threshold, plus on request the breakdown
-        keys, the RECALL_FPR_KEYS (recall at fixed FPR on the aggregation score and on
-        the max-tile score) and "scores".
+        keys, the TIEAWARE_KEYS, the RECALL_FPR_KEYS (recall at fixed FPR on the
+        aggregation score and on the max-tile score) and "scores".
     """
     from src.data.frame_cache import CacheMissError
     from src.preprocessing.geometry import get_assembler, get_geometry
@@ -461,13 +463,13 @@ def run_patch_agg(
     y_true = np.array(all_labels, dtype=int)
     vote = np.array(all_vote_scores, dtype=float)
     max_score = np.array(all_max_scores, dtype=float)
+    y_score = np.array(all_scores, dtype=float)
     if not all_scores:
         nan = float("nan")
         out: dict[str, Any] = {"ap": nan, "auc_roc": nan, "f1": nan, "threshold": nan}
         if return_test_metrics:  # no frames: NaN for every key
             out.update(_recall_metrics(y_true, vote, max_score, session_ids))
     else:
-        y_score = np.array(all_scores)
         nan_keys = _nan_headline(y_score, f" over sessions {', '.join(session_ids)}")
         if nan_keys is not None:
             out = nan_keys
@@ -484,6 +486,7 @@ def run_patch_agg(
         if return_breakdown:
             out.update(_breakdown_metrics(y_true, vote, max_score))
     if return_test_metrics:
+        out.update(_tieaware_metrics(y_true, y_score))
         out["scores"] = {
             "y_true": y_true.astype(np.int8),
             "vote": vote.astype(np.float32),
@@ -491,6 +494,16 @@ def run_patch_agg(
             "session": np.array(all_sessions, dtype=str),
         }
     return out
+
+
+def _tieaware_metrics(y_true: np.ndarray, y_score: np.ndarray) -> dict[str, float]:
+    """TIEAWARE_KEYS for one split; NaN with no frames or a non-finite score."""
+    if not y_score.size or not np.isfinite(y_score).all():
+        return dict.fromkeys(TIEAWARE_KEYS, float("nan"))
+    return {
+        "ap_tieaware": average_precision_tieaware(y_true, y_score),
+        "auc_tieaware": auc_roc_tieaware(y_true, y_score),
+    }
 
 
 def _recall_metrics(
