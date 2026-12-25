@@ -144,7 +144,7 @@ Metric functions and LODO orchestration. `benchmark.py` is the highest-level ent
 
 | File | Purpose | Key exports |
 |------|---------|-------------|
-| `metrics.py` | Standalone metric functions | `average_precision()`, `auc_roc()`, `f1_at_optimal_threshold()`, `recall_at_fpr()`, `recall_at_fprs()` (several targets from one sort), `average_precision_tieaware()` and `auc_roc_tieaware()` (tied scores as one group); all of them raise `ValueError` on a NaN or infinite score; `average_precision()` orders tied scores by sample index and `auc_roc()` puts tied positives first, so both are tie-optimistic on the discrete vote scores (the tie-aware pair is stored as `ap_tieaware` / `auc_tieaware`) |
+| `metrics.py` | Standalone metric functions | `average_precision()`, `auc_roc()`, `f1_at_optimal_threshold()`, `recall_at_fpr()`, `recall_at_fprs()` (several targets from one sort), `average_precision_tieaware()` and `auc_roc_tieaware()` (tied scores as one group); all of them raise `ValueError` on a NaN or infinite score; `average_precision()` orders tied scores by sample index, so on the discrete vote scores it can be above or below the tie-aware AP; `auc_roc()` puts tied positives first and is tie-optimistic (the tie-aware pair is stored as `ap_tieaware` / `auc_tieaware`) |
 | `metric_keys.py` | Names of the recall-at-fixed-FPR and tie-aware metrics, without numpy (the recall names are re-exported by `metrics.py`) | `RECALL_FPR_TARGETS`, `RECALL_FPR_KEYS`, `TIEAWARE_KEYS` |
 | `benchmark.py` | LODO fold orchestration + vote aggregation | `run_patch_agg()` ⚡, `build_lodo_folds()`, `build_session_stratified_split()`, `run_fold()`, `run_benchmark()`, `run_on_loader()`, `save_split_artifact()`, `load_split_artifact()`, `format_results_table()` |
 

@@ -242,6 +242,8 @@ def _write_results(path, ap=1.0, in_domain_ap=None, evaluation_id="e1", **extra)
               "in_domain": {**metrics, "ap": ap if in_domain_ap is None else in_domain_ap}}  # fmt: skip
     if evaluation_id is not None:
         record["evaluation_id"] = evaluation_id
+    if path.name == "results.inference.json":
+        record["inference"] = {"aggregation": "vote"}
     path.parent.mkdir(exist_ok=True)
     path.write_text(json.dumps(record))
 
@@ -652,3 +654,104 @@ def test_run_prefix_mode_prints_the_warnings_under_its_table(tmp_path, capsys):
               "--metric", "ap_tieaware"])  # fmt: skip
     out = capsys.readouterr().out
     assert out.index("## m  ") < out.index("Warning: m-fold1-seed42 cross")
+
+
+@pytest.mark.parametrize("value", ["0.7", None, True, [0.7]])
+def test_a_stored_inference_value_that_is_not_a_number_is_reported(
+    tmp_path, capsys, value
+):
+    run = tmp_path / "m-fold1-seed42"
+    _write_results(run / "results.json")
+    _write_results(run / "results.inference.json", ap_tieaware=value)
+    rows, out = _table(tmp_path, capsys)
+    assert "ap_tieaware" not in rows[0]["cross"] and "n/a" in out
+    assert "results.inference.json: ap_tieaware is" in out and "not a number" in out
+
+
+def test_a_stored_inference_value_that_is_a_whole_number_is_copied(tmp_path, capsys):
+    run = tmp_path / "m-fold1-seed42"
+    _write_results(run / "results.json")
+    _write_results(run / "results.inference.json", ap_tieaware=1)
+    rows, out = _table(tmp_path, capsys)
+    assert rows[0]["cross"]["ap_tieaware"] == 1 and "Warning" not in out
+
+
+@pytest.mark.parametrize("block", [{"aggregation": "max"}, {}, None])
+def test_a_stored_value_from_a_non_vote_pass_is_not_used(tmp_path, capsys, block):
+    run = tmp_path / "m-fold1-seed42"
+    _write_results(run / "results.json")
+    side = run / "results.inference.json"
+    _write_results(side, ap_tieaware=0.7)
+    record = json.loads(side.read_text())
+    record.pop("inference")
+    if block is not None:
+        record["inference"] = block
+    side.write_text(json.dumps(record))
+    rows, out = _table(tmp_path, capsys)
+    assert "ap_tieaware" not in rows[0]["cross"]
+    assert "Warning: m-fold1-seed42 cross: ap_tieaware not computed" in out
+    assert "results.inference.json: its pass used" in out
+
+
+def test_inference_scores_from_a_max_pass_are_not_used(tmp_path, capsys):
+    run = tmp_path / "m-fold1-seed42"
+    _write_results(run / "results.json")
+    _write_results(run / "results.inference.json")
+    split = {"y_true": np.array([0, 1]), "max": np.array([0.5, 0.5])}
+    write_scores(run / "scores.inference.npz", {"cross": split, "in_domain": split},
+                 aggregation="max", evaluation_id="e1")  # fmt: skip
+    rows, out = _table(tmp_path, capsys)
+    assert "ap_tieaware" not in rows[0]["cross"]
+    assert "scores.inference.npz: its pass used 'max' aggregation" in out
+
+
+@pytest.mark.parametrize(
+    "error", [TypeError, AttributeError, KeyError, RuntimeError, ValueError]
+)
+@pytest.mark.parametrize("target", ["the metric", "the ap check"])
+@pytest.mark.parametrize("side", ["", ".inference"])
+def test_an_error_in_the_computation_is_not_reported_as_an_unreadable_file(
+    tmp_path, monkeypatch, error, target, side
+):
+    run = tmp_path / "m-fold1-seed42"
+    _write_results(run / "results.json")
+    _write_results(run / f"results{side}.json")
+    _write_scores(run / f"scores{side}.npz")
+
+    def bug(*args):
+        raise error("a programming error")
+
+    if target == "the metric":
+        monkeypatch.setitem(agg._FROM_SCORES, "ap_tieaware", bug)
+    else:
+        monkeypatch.setattr(agg, "average_precision", bug)
+    with pytest.raises(error, match="a programming error"):
+        agg.main(["--checkpoints-dir", str(tmp_path), "--run-prefix", "m",
+                  "--metric", "ap_tieaware"])  # fmt: skip
+
+
+@pytest.mark.parametrize(
+    "scores, reason", [([0.5, float("nan")], "non-finite"), (["a", "b"], "float")]
+)
+def test_scores_the_metrics_cannot_take_are_reported_not_fatal(
+    tmp_path, capsys, scores, reason
+):
+    run = tmp_path / "m-fold1-seed42"
+    _write_results(run / "results.json")
+    frames = ([0, 1], scores)
+    _write_scores(run / "scores.npz", cross=frames, in_domain=frames)
+    rows, out = _table(tmp_path, capsys)
+    assert "ap_tieaware" not in rows[0]["cross"]
+    assert "Warning: m-fold1-seed42 cross" in out
+    assert "scores.npz:" in out and reason in out
+
+
+@pytest.mark.parametrize("side", ["", ".inference"])
+def test_an_ap_that_is_not_a_number_is_reported_not_fatal(tmp_path, capsys, side):
+    run = tmp_path / "m-fold1-seed42"
+    _write_results(run / "results.json")
+    _write_results(run / f"results{side}.json", ap="1.0")
+    _write_scores(run / f"scores{side}.npz")
+    rows, out = _table(tmp_path, capsys)
+    assert "ap_tieaware" not in rows[0]["cross"]
+    assert f"scores{side}.npz:" in out

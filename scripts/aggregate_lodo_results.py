@@ -19,7 +19,8 @@ import json
 import re
 import sys
 import zipfile
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
 from functools import partial
 from pathlib import Path
 
@@ -65,6 +66,8 @@ _UNREADABLE = (
 )
 # How closely a score file must reproduce the stored ap to count as the same evaluation.
 _AP_MATCH_TOL = 1e-9
+# An --inference-only pass can be run with another aggregation; only this one is used.
+_PROTOCOL_AGGREGATION = "vote"
 # Set on a pooled record: {split: {key: n}} for keys only n of the fold's seeds have.
 PARTIAL_SEEDS = "_partial_seeds"
 
@@ -144,8 +147,8 @@ def load_results(
     metric: a split key that results.json may lack (a run evaluated before the key existed);
     it is then taken from results.inference.json, and only that key. A tie-aware metric
     is instead taken from the first of: the run's saved scores, results.inference.json,
-    the scores of the --inference-only pass; the last two only if that pass reproduced
-    the ap in results.json.
+    the scores of the --inference-only pass; the last two only if that was a vote pass
+    that reproduced the ap in results.json.
     notes: collects the warnings about `metric`; they are printed at once when None.
     """
     warn = print if notes is None else notes.append
@@ -198,14 +201,42 @@ def load_results(
     return sorted(results, key=lambda r: r["fold_id"])
 
 
-def _require_same_ap(ap: float, expected: float, source: str, name: str) -> None:
-    """ValueError unless two ap values can come from the same scores (NaN never does)."""
+class _Rejected(Exception):
+    """A result or score file that cannot be used; the message says why."""
+
+
+@contextmanager
+def _reading() -> Iterator[None]:
+    """Turn what a damaged file raises into _Rejected. Only file reads go inside, so the
+    same exception from a computation on the data stays an error."""
+    try:
+        yield
+    except _UNREADABLE as e:
+        raise _Rejected(str(e)) from e
+
+
+def _require_number(value: object, name: str) -> None:
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        raise _Rejected(f"{name} is {value!r}, not a number")
+
+
+def _require_same_ap(ap: object, expected: object, source: str, name: str) -> None:
+    """_Rejected unless two ap values can come from the same scores (NaN never does)."""
+    _require_number(ap, "ap")
+    _require_number(expected, "ap")
     if not abs(ap - expected) <= _AP_MATCH_TOL:
-        raise ValueError(f"{source} ap {ap:.12g}, {name} {expected:.12g}")
+        raise _Rejected(f"{source} ap {ap:.12g}, {name} {expected:.12g}")
 
 
 def _split_ap(data: dict, split: str) -> float:
     return data.get(split, {}).get("ap", float("nan"))
+
+
+def _require_vote(aggregation: object) -> None:
+    if aggregation != _PROTOCOL_AGGREGATION:
+        raise _Rejected(
+            f"its pass used {aggregation!r} aggregation, not {_PROTOCOL_AGGREGATION!r}"
+        )
 
 
 def _fill_metric_from_inference(data: dict, side: Path, metric: str) -> dict[str, str]:
@@ -238,29 +269,34 @@ def _value_from_scores(
 ) -> float | None:
     """`compute` on one split's saved scores, or None without a score file.
 
-    ValueError unless the score file carries its result file's evaluation_id (or neither
+    _Rejected unless the score file carries its result file's evaluation_id (or neither
     has one) and reproduces that file's ap, which must equal run_ap, the ap in
-    results.json.
+    results.json. An --inference-only score file must also be a vote pass.
     """
     results_path, scores_path = run_dir / results_name, run_dir / scores_name
     if not scores_path.exists():
         return None
     if not results_path.exists():
-        raise ValueError(f"{results_name} is missing")
-    results = json.loads(results_path.read_text())
-    with np.load(scores_path) as z:
-        file_id = str(z["evaluation_id"]) if "evaluation_id" in z.files else None
-        if file_id != results.get("evaluation_id"):
-            raise ValueError(f"evaluation_id differs from {results_name}")
-        y_true = z[f"{split}_y_true"].astype(int)
-        y_score = z[f"{split}_{str(z['aggregation'])}"]
+        raise _Rejected(f"{results_name} is missing")
+    with _reading():
+        results = json.loads(results_path.read_text())
+        stored_ap = _split_ap(results, split)
+        with np.load(scores_path) as z:
+            file_id = str(z["evaluation_id"]) if "evaluation_id" in z.files else None
+            if file_id != results.get("evaluation_id"):
+                raise _Rejected(f"evaluation_id differs from {results_name}")
+            aggregation = str(z["aggregation"])
+            if scores_name == INFERENCE_SCORES_NAME:
+                _require_vote(aggregation)
+            y_true = z[f"{split}_y_true"].astype(int)
+            y_score = z[f"{split}_{aggregation}"].astype(float)
     if y_true.ndim != 1 or y_score.shape != y_true.shape:
-        raise ValueError("y_true and scores are not 1-D arrays of one length")
+        raise _Rejected("y_true and scores are not 1-D arrays of one length")
+    if not np.isfinite(y_score).all():
+        raise _Rejected("non-finite score(s)")
     ap = average_precision(y_true, y_score)
-    _require_same_ap(ap, _split_ap(results, split), "the scores give", results_name)
-    _require_same_ap(
-        _split_ap(results, split), run_ap, f"{results_name} has", RESULTS_NAME
-    )
+    _require_same_ap(ap, stored_ap, "the scores give", results_name)
+    _require_same_ap(stored_ap, run_ap, f"{results_name} has", RESULTS_NAME)
     return compute(y_true, y_score)
 
 
@@ -269,16 +305,23 @@ def _stored_inference_value(
 ) -> float | None:
     """One split's `metric` as the --inference-only pass stored it, or None without one.
 
-    ValueError unless that pass has run_ap, the ap in results.json.
+    _Rejected unless it was a vote pass with run_ap, the ap in results.json, and the
+    stored value is a number.
     """
     side = run_dir / INFERENCE_RESULTS_NAME
     if not side.exists():
         return None
-    extra = json.loads(side.read_text())
-    if metric not in extra.get(split, {}):
-        return None
-    _require_same_ap(_split_ap(extra, split), run_ap, "its", RESULTS_NAME)
-    return extra[split][metric]
+    with _reading():
+        extra = json.loads(side.read_text())
+        if metric not in extra.get(split, {}):
+            return None
+        aggregation = extra.get("inference", {}).get("aggregation")
+        stored_ap = _split_ap(extra, split)
+        value = extra[split][metric]
+    _require_vote(aggregation)
+    _require_same_ap(stored_ap, run_ap, "its", RESULTS_NAME)
+    _require_number(value, metric)
+    return value
 
 
 def _fill_tieaware_metric(
@@ -334,7 +377,7 @@ def _fill_tieaware_metric(
         for name, read, marks in sources:
             try:
                 value = read()
-            except _UNREADABLE as e:
+            except _Rejected as e:
                 problems.append(f"{name}: {e}")
                 continue
             if value is None:
