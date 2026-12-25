@@ -50,6 +50,7 @@ METRICS = {
 RECALL = {
     k: 0.5 for k in RECALL_FPR_KEYS
 }  # only with return_test_metrics=True, as the real one
+TIEAWARE = {"ap_tieaware": 0.25, "auc_tieaware": 0.35}  # likewise
 
 
 def _fake_scores() -> dict:
@@ -66,7 +67,7 @@ def _fake_agg(**overrides):
 
     def agg(*a, **kw) -> dict:
         scores = {"scores": _fake_scores()} if kw.get("return_test_metrics") else {}
-        recall = RECALL if kw.get("return_test_metrics") else {}
+        recall = {**RECALL, **TIEAWARE} if kw.get("return_test_metrics") else {}
         return {**METRICS, **recall, **overrides, **scores}
 
     return agg
@@ -312,7 +313,7 @@ class TestFetchWandbHistory:
 
 class TestSummaryUpdates:
     def test_keys_are_prefixed_and_cover_both_sets(self):
-        test_m = {**METRICS, **RECALL}  # a test split's dict carries recall
+        test_m = {**METRICS, **RECALL, **TIEAWARE}  # as a test split's dict
         updates = summary_updates(test_m, {**test_m, "ap": 0.5}, threshold=0.4)
         assert updates["inference/threshold"] == 0.4
         assert updates["inference/in_domain/ap"] == 0.9
@@ -320,6 +321,8 @@ class TestSummaryUpdates:
         assert updates["inference/cross/ap"] == 0.5
         assert updates["inference/cross/f1"] == 0.8
         assert updates["inference/cross/threshold"] == 0.4
+        assert updates["inference/cross/ap_tieaware"] == 0.25
+        assert updates["inference/in_domain/auc_tieaware"] == 0.35
         assert updates["inference/cross/recall_at_fpr_1e-3"] == 0.5
         assert updates["inference/in_domain/max_fpr_at_fpr_1e-2"] == 0.5
         assert all(k.startswith("inference/") for k in updates)
@@ -488,6 +491,8 @@ class TestTrainFoldInferenceOnly:
         assert data["inference_threshold"] == 0.4
         assert data["cross"]["ap"] == 0.9
         assert data["in_domain"]["f1"] == 0.8
+        assert data["cross"]["ap_tieaware"] == 0.25
+        assert data["in_domain"]["auc_tieaware"] == 0.35
         # the provenance block is always written, so a provisional results.json is
         # distinguishable from one produced by a finished training run
         assert data["inference"]["checkpoint_epoch"] == 7
@@ -507,6 +512,7 @@ class TestTrainFoldInferenceOnly:
         assert (ckpt_dir / RESULTS_NAME).read_text() == original
         side = json.loads((ckpt_dir / INFERENCE_RESULTS_NAME).read_text())
         assert side["cross"]["ap"] == 0.9
+        assert side["cross"]["ap_tieaware"] == 0.25
         assert side["inference"]["aggregation"] == "vote"
         assert side["inference"]["checkpoint_epoch"] == 7
         assert "training_check" in side["inference"]

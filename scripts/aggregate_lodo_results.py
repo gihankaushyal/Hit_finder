@@ -18,13 +18,25 @@ import argparse
 import json
 import re
 import sys
+import zipfile
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
+from functools import partial
 from pathlib import Path
 
 import numpy as np
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from src.evaluation.metrics import (  # noqa: E402  (no torch import)
+    auc_roc_tieaware,
+    average_precision,
+    average_precision_tieaware,
+)
 from src.training.inference_results import (  # noqa: E402  (no torch / numpy imports)
     INFERENCE_RESULTS_NAME,
+    INFERENCE_SCORES_NAME,
+    RESULTS_NAME,
+    SCORES_NAME,
     SPLIT_RESULT_KEYS,
 )
 from src.utils.config import DEFAULT_SEED as CONFIG_DEFAULT_SEED  # noqa: E402
@@ -34,6 +46,28 @@ _SPLITS = ("cross", "in_domain")
 # Set on a loaded record: the splits whose --metric value came from the side file
 # (INFERENCE_RESULTS_NAME) an --inference-only pass writes next to results.json.
 FROM_INFERENCE = "_metric_from_inference"
+# Set on a loaded record: the splits whose --metric value was computed from a score file.
+COMPUTED = "_metric_computed"
+# The metrics that can be computed from the saved per-frame scores.
+_FROM_SCORES = {
+    "ap_tieaware": average_precision_tieaware,
+    "auc_tieaware": auc_roc_tieaware,
+}
+# What a damaged or foreign result or score file can raise while being read and scored.
+_UNREADABLE = (
+    OSError,
+    ValueError,
+    KeyError,
+    EOFError,
+    RuntimeError,  # includes NotImplementedError, from a zip using an unknown method
+    zipfile.BadZipFile,
+    TypeError,  # these two: a file that parses but has the wrong shape
+    AttributeError,
+)
+# How closely a score file must reproduce the stored ap to count as the same evaluation.
+_AP_MATCH_TOL = 1e-9
+# An --inference-only pass can be run with another aggregation; only this one is used.
+_PROTOCOL_AGGREGATION = "vote"
 # Set on a pooled record: {split: {key: n}} for keys only n of the fold's seeds have.
 PARTIAL_SEEDS = "_partial_seeds"
 
@@ -104,14 +138,20 @@ def load_results(
     run_prefix: str,
     pool_seeds: bool = False,
     metric: str | None = None,
+    notes: list[str] | None = None,
 ) -> list[dict]:
     """Load results.json for every fold of one run group (see discover_prefixes).
 
     pool_seeds=True matches every seed of the group's prefix and suffix; otherwise a key names
     exactly one seed (a legacy "seed*" key means the default seed, as it did before seeds existed).
     metric: a split key that results.json may lack (a run evaluated before the key existed);
-    it is then taken from results.inference.json, and only that key.
+    it is then taken from results.inference.json, and only that key. A tie-aware metric
+    is instead taken from the first of: the run's saved scores, results.inference.json,
+    the scores of the --inference-only pass; the last two only if that was a vote pass
+    that reproduced the ap in results.json.
+    notes: collects the warnings about `metric`; they are printed at once when None.
     """
+    warn = print if notes is None else notes.append
     key = _KEY_RE.match(run_prefix)
     prefix = key.group("prefix")
     seed = key.group("seed")
@@ -123,15 +163,12 @@ def load_results(
         re.escape(prefix) + r"-fold\d+-seed" + seed_re + re.escape(suffix)
     )
     results = []
+    without_scores = []
     for path in sorted(checkpoints_dir.glob("*/results.json")):
         if not dir_re.fullmatch(path.parent.name):
             continue
         with open(path) as f:
             data = json.load(f)
-        if metric is not None:
-            _fill_metric_from_inference(
-                data, path.with_name(INFERENCE_RESULTS_NAME), metric
-            )
         fold_id = data.get("fold_id")
         if fold_id not in DETECTOR_ORDER:
             continue
@@ -142,22 +179,223 @@ def load_results(
         ):
             print(f"  Warning: fold {fold_id} has NaN metrics — skipping.")
             continue
+        if metric in _FROM_SCORES:
+            if _fill_tieaware_metric(data, path.parent, metric, warn):
+                without_scores.append(path.parent.name)
+        elif metric is not None:
+            side = path.with_name(INFERENCE_RESULTS_NAME)
+            unread = _fill_metric_from_inference(data, side, metric)
+            for split, reason in unread.items():
+                warn(
+                    f"  Warning: {path.parent.name} {split}: {metric} not read"
+                    f" ({reason})."
+                )
         results.append(data)
+    if without_scores:
+        warn(
+            f"  Warning: {metric} not computed, no saved scores:"
+            f" {', '.join(without_scores)}."
+        )
     if pool_seeds:
         results = _pool_by_fold(results)
     return sorted(results, key=lambda r: r["fold_id"])
 
 
-def _fill_metric_from_inference(data: dict, side: Path, metric: str) -> None:
-    """Copy `metric` into data's splits from the inference side file where data lacks it."""
+class _Rejected(Exception):
+    """A result or score file that cannot be used; the message says why."""
+
+
+@contextmanager
+def _reading() -> Iterator[None]:
+    """Turn what a damaged file raises into _Rejected. Only file reads go inside, so the
+    same exception from a computation on the data stays an error."""
+    try:
+        yield
+    except _UNREADABLE as e:
+        raise _Rejected(str(e)) from e
+
+
+def _require_number(value: object, name: str) -> None:
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        raise _Rejected(f"{name} is {value!r}, not a number")
+
+
+def _require_same_ap(ap: object, expected: object, source: str, name: str) -> None:
+    """_Rejected unless two ap values can come from the same scores (NaN never does)."""
+    _require_number(ap, "ap")
+    _require_number(expected, "ap")
+    if not abs(ap - expected) <= _AP_MATCH_TOL:
+        raise _Rejected(f"{source} ap {ap:.12g}, {name} {expected:.12g}")
+
+
+def _split_ap(data: dict, split: str) -> float:
+    return data.get(split, {}).get("ap", float("nan"))
+
+
+def _require_vote(aggregation: object) -> None:
+    if aggregation != _PROTOCOL_AGGREGATION:
+        raise _Rejected(
+            f"its pass used {aggregation!r} aggregation, not {_PROTOCOL_AGGREGATION!r}"
+        )
+
+
+def _fill_metric_from_inference(data: dict, side: Path, metric: str) -> dict[str, str]:
+    """Copy `metric` into data's splits from the inference side file where data lacks it.
+
+    Returns, per split left without it, why the side file could not be read.
+    """
     missing = [s for s in _SPLITS if metric not in data.get(s, {})]
     if not missing or not side.exists():
-        return
-    extra = json.loads(side.read_text())
-    for s in missing:
-        if metric in extra.get(s, {}):
-            data.setdefault(s, {})[metric] = extra[s][metric]
-            data.setdefault(FROM_INFERENCE, []).append(s)
+        return {}
+    try:
+        extra = json.loads(side.read_text())
+        for s in missing:
+            if metric in extra.get(s, {}):
+                data.setdefault(s, {})[metric] = extra[s][metric]
+                data.setdefault(FROM_INFERENCE, []).append(s)
+    except _UNREADABLE as e:
+        left = [s for s in missing if metric not in data.get(s, {})]
+        return {s: f"{side.name}: {e}" for s in left}
+    return {}
+
+
+def _value_from_scores(
+    run_dir: Path,
+    results_name: str,
+    scores_name: str,
+    split: str,
+    compute: Callable,
+    run_ap: float,
+) -> float | None:
+    """`compute` on one split's saved scores, or None without a score file.
+
+    _Rejected unless the score file carries its result file's evaluation_id (or neither
+    has one) and reproduces that file's ap, which must equal run_ap, the ap in
+    results.json. An --inference-only score file must also be a vote pass.
+    """
+    results_path, scores_path = run_dir / results_name, run_dir / scores_name
+    if not scores_path.exists():
+        return None
+    if not results_path.exists():
+        raise _Rejected(f"{results_name} is missing")
+    with _reading():
+        results = json.loads(results_path.read_text())
+        stored_ap = _split_ap(results, split)
+        with np.load(scores_path) as z:
+            file_id = str(z["evaluation_id"]) if "evaluation_id" in z.files else None
+            if file_id != results.get("evaluation_id"):
+                raise _Rejected(f"evaluation_id differs from {results_name}")
+            aggregation = str(z["aggregation"])
+            if scores_name == INFERENCE_SCORES_NAME:
+                _require_vote(aggregation)
+            y_true = z[f"{split}_y_true"].astype(int)
+            y_score = z[f"{split}_{aggregation}"].astype(float)
+    if y_true.ndim != 1 or y_score.shape != y_true.shape:
+        raise _Rejected("y_true and scores are not 1-D arrays of one length")
+    if not np.isfinite(y_score).all():
+        raise _Rejected("non-finite score(s)")
+    ap = average_precision(y_true, y_score)
+    _require_same_ap(ap, stored_ap, "the scores give", results_name)
+    _require_same_ap(stored_ap, run_ap, f"{results_name} has", RESULTS_NAME)
+    return compute(y_true, y_score)
+
+
+def _stored_inference_value(
+    run_dir: Path, split: str, metric: str, run_ap: float
+) -> float | None:
+    """One split's `metric` as the --inference-only pass stored it, or None without one.
+
+    _Rejected unless it was a vote pass with run_ap, the ap in results.json, and the
+    stored value is a number.
+    """
+    side = run_dir / INFERENCE_RESULTS_NAME
+    if not side.exists():
+        return None
+    with _reading():
+        extra = json.loads(side.read_text())
+        if metric not in extra.get(split, {}):
+            return None
+        aggregation = extra.get("inference", {}).get("aggregation")
+        stored_ap = _split_ap(extra, split)
+        value = extra[split][metric]
+    _require_vote(aggregation)
+    _require_same_ap(stored_ap, run_ap, "its", RESULTS_NAME)
+    _require_number(value, metric)
+    return value
+
+
+def _fill_tieaware_metric(
+    data: dict, run_dir: Path, metric: str, warn: Callable[[str], object]
+) -> bool:
+    """Supply a tie-aware `metric` for the splits results.json lacks it for.
+
+    Every file rejected on the way is reported, whether or not a later one served the
+    split. Returns True if a split is left without the metric and no file was rejected.
+    """
+    compute = _FROM_SCORES[metric]
+    unexplained = False
+    for split in _SPLITS:
+        if metric in data.get(split, {}):
+            continue
+        run_ap = _split_ap(data, split)
+        # (file, its reader, the marks its value gets), in order of preference
+        sources = (
+            (
+                SCORES_NAME,
+                partial(
+                    _value_from_scores,
+                    run_dir,
+                    RESULTS_NAME,
+                    SCORES_NAME,
+                    split,
+                    compute,
+                    run_ap,
+                ),
+                (COMPUTED,),
+            ),
+            (
+                INFERENCE_RESULTS_NAME,
+                partial(_stored_inference_value, run_dir, split, metric, run_ap),
+                (FROM_INFERENCE,),
+            ),
+            (
+                INFERENCE_SCORES_NAME,
+                partial(
+                    _value_from_scores,
+                    run_dir,
+                    INFERENCE_RESULTS_NAME,
+                    INFERENCE_SCORES_NAME,
+                    split,
+                    compute,
+                    run_ap,
+                ),
+                (COMPUTED, FROM_INFERENCE),
+            ),
+        )
+        problems: list[str] = []
+        used = None
+        for name, read, marks in sources:
+            try:
+                value = read()
+            except _Rejected as e:
+                problems.append(f"{name}: {e}")
+                continue
+            if value is None:
+                continue
+            data.setdefault(split, {})[metric] = value
+            for mark in marks:
+                data.setdefault(mark, []).append(split)
+            used = name
+            break
+        if problems:
+            outcome = f"taken from {used}" if used else "not computed"
+            warn(
+                f"  Warning: {run_dir.name} {split}: {metric} {outcome}"
+                f" ({'; '.join(problems)})."
+            )
+        elif not used:
+            unexplained = True
+    return unexplained
 
 
 def _pool_by_fold(results: list[dict]) -> list[dict]:
@@ -172,9 +410,10 @@ def _pool_by_fold(results: list[dict]) -> list[dict]:
             "test_detector": runs[0]["test_detector"],
             "n_seeds": len(runs),
         }
-        filled = sorted({s for r in runs for s in r.get(FROM_INFERENCE, [])})
-        if filled:
-            rec[FROM_INFERENCE] = filled
+        for mark in (FROM_INFERENCE, COMPUTED):
+            splits = sorted({s for r in runs for s in r.get(mark, [])})
+            if splits:
+                rec[mark] = splits
         for split in _SPLITS:
             keys = dict.fromkeys(k for r in runs for k in r.get(split, {}))
             rec[split] = {}
@@ -252,15 +491,18 @@ def print_variant_table(label: str, results: list[dict]) -> tuple[float, float]:
 
 
 def print_metric_table(
-    label: str, results: list[dict], metric: str
+    label: str, results: list[dict], metric: str, notes: list[str] | None = None
 ) -> tuple[float, float, int]:
     """One variant's table for a single metric (cross and in-domain); n/a where missing.
 
-    A value read from results.inference.json is marked with "*" (for pooled seeds: at
-    least one seed's value); a pooled value from fewer seeds than the fold has with "+".
+    A value from an --inference-only pass is marked with "*", one computed from the saved
+    scores with "^" (for pooled seeds: at least one seed's value); a pooled value from
+    fewer seeds than the fold has with "+". notes (from load_results) go under the heading.
     Returns (mean, std, number of folds) of the cross value over the folds that have it.
     """
     print(f"\n## {label}  ({metric})")
+    for note in notes or []:
+        print(note)
     print(f"{'Fold':<6} {'Held-out':<14} {'Cross':>9} {'ID':>9}")
     print("-" * 41)
 
@@ -268,11 +510,13 @@ def print_metric_table(
         return f"{v:>9.4f}" if v == v else f"{'n/a':>9}"
 
     cross_vals = []
-    any_filled = False
+    any_filled = any_computed = False
     partial_notes = []
     for r in results:
         filled = r.get(FROM_INFERENCE, [])
+        computed = r.get(COMPUTED, [])
         any_filled = any_filled or bool(filled)
+        any_computed = any_computed or bool(computed)
         marks = {}
         for split in _SPLITS:
             n = r.get(PARTIAL_SEEDS, {}).get(split, {}).get(metric)
@@ -280,12 +524,16 @@ def print_metric_table(
                 partial_notes.append(
                     f"fold {r['fold_id']} {split}: {n}/{r['n_seeds']} seeds"
                 )
-            marks[split] = ("*" if split in filled else "") + ("+" if n else "")
+            marks[split] = (
+                ("*" if split in filled else "")
+                + ("^" if split in computed else "")
+                + ("+" if n else "")
+            )
         c = r["cross"].get(metric, float("nan"))
         d = r["in_domain"].get(metric, float("nan"))
         print(
-            f"{r['fold_id']:<6} {r['test_detector']:<14} {fmt(c)}{marks['cross']:<2}"
-            f"{fmt(d)}{marks['in_domain']:<2}"
+            f"{r['fold_id']:<6} {r['test_detector']:<14} {fmt(c)}{marks['cross']:<3}"
+            f"{fmt(d)}{marks['in_domain']:<3}"
         )
         if c == c:
             cross_vals.append(c)
@@ -298,6 +546,16 @@ def print_metric_table(
         print(
             f"* from {INFERENCE_RESULTS_NAME} (an --inference-only pass; see its"
             " 'inference' block for the evaluation settings)"
+        )
+    if any_computed:
+        print(
+            "^ computed from the saved per-frame scores, which reproduce the stored ap"
+            " (with *: the scores of the --inference-only pass)"
+        )
+    if (any_filled or any_computed) and any("n_seeds" in r for r in results):
+        print(
+            "On a pooled row a mark means at least one seed has it, so marks shown"
+            " together may come from different seeds."
         )
     if partial_notes:
         print(
@@ -398,15 +656,20 @@ def main(argv: list[str] | None = None):
         help=(
             "Tabulate one key of the cross / in_domain blocks (for example "
             "recall_at_fpr_1e-3) instead of AP/AUC/F1. Read from results.inference.json "
-            "when results.json lacks it (marked *); n/a where neither has it."
+            "when results.json lacks it (marked *); n/a where no source has it. "
+            "ap_tieaware and auc_tieaware are computed from the run's saved scores "
+            "(marked ^) before the --inference-only pass is considered, and that pass "
+            "is used only if it reproduced the ap in results.json."
         ),
     )
     args = parser.parse_args(argv)
 
-    def print_table(label: str, results: list[dict]) -> tuple[float, float, int | None]:
+    def print_table(
+        label: str, results: list[dict], notes: list[str]
+    ) -> tuple[float, float, int | None]:
         if args.metric is None:
             return (*print_variant_table(label, results), None)
-        return print_metric_table(label, results, args.metric)
+        return print_metric_table(label, results, args.metric, notes)
 
     if args.run_prefix is not None:
         # Single-variant mode: original behavior, bypasses the menu entirely.
@@ -415,13 +678,14 @@ def main(argv: list[str] | None = None):
             + ("" if _GROUP_SEP in args.run_prefix else _GROUP_SEP + DEFAULT_SEED)
             + "/results.json\n"
         )
+        notes: list[str] = []
         results = load_results(
-            args.checkpoints_dir, args.run_prefix, args.pool_seeds, args.metric
+            args.checkpoints_dir, args.run_prefix, args.pool_seeds, args.metric, notes
         )
         if not results:
             print("No completed fold results found.")
             return
-        print_table(args.run_prefix, results)
+        print_table(args.run_prefix, results, notes)
         return
 
     menu = build_menu(args.checkpoints_dir, args.pool_seeds)
@@ -438,13 +702,14 @@ def main(argv: list[str] | None = None):
     for i in indices:
         key, label, is_live = menu[i - 1]
         if is_live:
+            notes = []
             results = load_results(
-                args.checkpoints_dir, key, args.pool_seeds, args.metric
+                args.checkpoints_dir, key, args.pool_seeds, args.metric, notes
             )
             if not results:
                 print(f"\n## {label}\n  No completed fold results found — skipping.")
                 continue
-            ap_mu, ap_sd, n_folds = print_table(key, results)
+            ap_mu, ap_sd, n_folds = print_table(key, results, notes)
         elif args.metric is not None:
             print(f"\n## {label}\n  Doc-only baseline has no {args.metric} — skipping.")
             continue

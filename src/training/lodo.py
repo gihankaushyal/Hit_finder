@@ -34,6 +34,7 @@ from src.evaluation.benchmark import (
     SPLIT_VAL,
     run_patch_agg,
 )
+from src.evaluation.metric_keys import TIEAWARE_KEYS
 from src.evaluation.metrics import RECALL_FPR_KEYS, RECALL_FPR_TARGETS
 from src.hitfinders.base import Hitfinder
 from src.models.ssl import DROP_PATH_RATE_DEFAULT, HEAD_INIT_DEFAULT
@@ -814,6 +815,8 @@ def _train_fold(
                 "cross/f1": cross_m["f1"],
                 **{f"in_domain/{k}": in_domain_m[k] for k in RECALL_FPR_KEYS},
                 **{f"cross/{k}": cross_m[k] for k in RECALL_FPR_KEYS},
+                **{f"in_domain/{k}": in_domain_m[k] for k in TIEAWARE_KEYS},
+                **{f"cross/{k}": cross_m[k] for k in TIEAWARE_KEYS},
                 "inference_threshold": inference_threshold,
             }
         )

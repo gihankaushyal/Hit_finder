@@ -6,7 +6,7 @@ Result-table and wording rules are kept in one place: read `.claude/skills/docs-
 ## Report-specific
 - Re-run `python scripts/aggregate_lodo_results.py --select all`; do not copy figures from notes or old decks. Notes have carried wrong numbers before.
 - Single seed means single seed: say so. Do not call a difference real unless it exceeds the seed-to-seed spread, which you compute from the finished seeds with the aggregator (no fixed threshold). Seed coverage changes as jobs finish and differs by arm and fold: list `checkpoints/*-seed4*` and the aggregator output before claiming a mean.
-- Vote scores tie heavily, so AP/AUC have tie-aware variants (`ap_vote_tieaware`); say which is quoted.
+- Vote scores tie heavily, so AP/AUC have tie-aware variants: `ap_tieaware` / `auc_tieaware` in the result files (for older runs, `aggregate_lodo_results.py --metric ap_tieaware`) and `ap_vote_tieaware` in the val breakdown; say which is quoted.
 - Hit fraction in training crops is not the dataset hit rate; do not conflate them.
 - "Resolution" means image pixel dimensions here, not crystallographic resolution.
 - A digest that prints ERROR for PRs or commits is a failed query, not an empty period: fix it (`gh auth status`) before writing "no PRs".

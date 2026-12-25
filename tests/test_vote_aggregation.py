@@ -7,6 +7,7 @@ import pytest
 import torch
 
 from src.evaluation.benchmark import run_patch_agg
+from src.evaluation.metric_keys import TIEAWARE_KEYS
 from src.evaluation.metrics import RECALL_FPR_KEYS
 
 
@@ -144,7 +145,18 @@ def test_run_patch_agg_with_no_frames_keeps_every_recall_key_nan(tmp_path):
         device="cpu",
         return_test_metrics=True,
     )
-    assert all(np.isnan(out[k]) for k in RECALL_FPR_KEYS)
+    assert all(np.isnan(out[k]) for k in (*RECALL_FPR_KEYS, *TIEAWARE_KEYS))
+
+
+def test_run_patch_agg_reports_tie_aware_ap_and_auc_for_the_test_only(tmp_path):
+    session_map, ids = _two_frame_session(tmp_path)  # labels [1, 0]
+    plain = run_patch_agg(_FixedScoreModel(0.8), session_map, ids, device="cpu")
+    assert not set(TIEAWARE_KEYS) & set(plain)
+    out = run_patch_agg(
+        _FixedScoreModel(0.8), session_map, ids, device="cpu", return_test_metrics=True
+    )
+    # both frames score 1.0: one tie group holding one hit and one non-hit
+    assert out["ap_tieaware"] == 0.5 and out["auc_tieaware"] == 0.5
 
 
 def test_recall_keys_use_the_aggregation_score_and_the_max_score_separately():
@@ -193,6 +205,8 @@ def test_headline_recall_follows_the_configured_aggregation(tmp_path, aggregatio
     assert out["recall_at_fpr_1e-2"] == expected
     assert out["recall_at_fpr_1e-2"] == (0.0 if aggregation == "vote" else 1.0)
     assert out["max_recall_at_fpr_1e-2"] == 1.0  # always the max-tile score
+    assert out["ap_tieaware"] == (0.5 if aggregation == "vote" else 1.0)
+    assert out["auc_tieaware"] == (0.0 if aggregation == "vote" else 1.0)
 
 
 def test_scores_keep_session_ids_aligned_with_labels(tmp_path):
@@ -276,7 +290,7 @@ def test_a_nan_frame_score_gives_nan_headline_keys_and_keeps_the_scores(tmp_path
             _NanFirstPatchModel(), _two_session_map(tmp_path), ["s0", "s1"],
             device="cpu", aggregation="max", return_test_metrics=True,
         )  # fmt: skip
-    for key in ("ap", "auc_roc", "f1", "threshold"):
+    for key in ("ap", "auc_roc", "f1", "threshold", *TIEAWARE_KEYS):
         assert np.isnan(out[key]), key
     assert all(
         np.isnan(out[k]) for k in out if "at_fpr" in k
