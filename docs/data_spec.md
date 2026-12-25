@@ -140,7 +140,7 @@ data/
 └── synthetic/
 ```
 
-The production CXI files live under `/data/bioxfel/user/gihan/Resonet/production/<detector>_20k/` (referenced from `lodo.detector_dirs` in the configs, not through `data/`). The frame cache root is `cache.root` in `configs/base.yaml` (`/data/bioxfel/user/gihan/Hit_finder_cache`), with an optional per-node NVMe copy at `cache.nvme_root`.
+The production CXI files live under `/data/bioxfel/user/gihan/Resonet/production/<detector>_20k/` (referenced from `lodo.detector_dirs` in the configs, not through `data/`). The frame cache root is `cache.root` in `configs/base.yaml` (`/data/bioxfel/user/gihan/Hit_finder_cache`), with an optional persistent copy on `scg020`'s local NVMe at `cache.nvme_root` (see `scripts/sync_frame_cache.sh`).
 
 ---
 

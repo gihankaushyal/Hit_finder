@@ -3,9 +3,9 @@
 #
 # Reads preprocessed frames from the on-disk frame cache (read→assemble→PF8→GCN,
 # precomputed once — see configs/supervised/resnet18_asymmetric.yaml's cache:
-# block). Pass CACHE_NVME to read from a fold-staged NVMe tier (see
-# scripts/stage_frame_cache.sh); omit it to read from the default NVMe path
-# (empty unless staged beforehand).
+# block). The copy on scg020's NVMe (cache.nvme_root, see
+# scripts/sync_frame_cache.sh) is read when it is current; otherwise the job warns
+# and reads from NFS.
 #
 # Run naming convention (--run-name-prefix, REQUIRED): <backbone>-asymmetric-v<N>
 # e.g. resnet18-asymmetric-v2. See src/training/train_asymmetric.py's module
@@ -32,14 +32,14 @@
 # Examples:
 #   sbatch scripts/submit_asymmetric_lodo_fold.sh 3 resnet18-asymmetric-v2
 #
-# Environment variables (CACHE_NVME / RESUME_FLAG are set automatically by submit_asymmetric_lodo_all.sh):
+# Environment variables (RESUME_FLAG is set automatically by submit_asymmetric_lodo_all.sh):
 #   TRAIN_CONFIG  (direct sbatch only; submit_asymmetric_lodo_all.sh always checks the baseline run)
 #                 Training config (default configs/supervised/resnet18_asymmetric.yaml), e.g.
 #                 configs/supervised/resnet18_asymmetric_jitter.yaml (writes ...-seed<S>-jitter).
 #   TRAIN_SEED    Training seed (default: the config's seed, 42). Names the run ...-seed<S>[suffix].
 #                 Single-fold scripts only: the *_all.sh orchestrators do not forward it.
-#   CACHE_NVME    Path to this fold's NVMe-staged frame-cache tier
-#                 (default /tmp/sfx_frame_cache). See scripts/stage_frame_cache.sh.
+#   CACHE_NVME    Local frame-cache copy to read instead of the config's
+#                 cache.nvme_root. Kept up to date by scripts/sync_frame_cache.sh.
 #   RESUME_FLAG   --resume-training (default), --override-training or
 #                 --inference-only (evaluate the existing best.pt without
 #                 training), resolved by the orchestrator's interactive prompt.
@@ -48,8 +48,8 @@
 #                 so a requeue never deletes its own progress.
 #
 # See also:
-#   scripts/submit_asymmetric_lodo_all.sh   multi-fold submission with per-fold NVMe staging
-#   scripts/stage_frame_cache.sh            per-fold staging job (called automatically)
+#   scripts/submit_asymmetric_lodo_all.sh   multi-fold submission after an NVMe cache sync
+#   scripts/sync_frame_cache.sh             NVMe cache sync job
 #   configs/supervised/resnet18_asymmetric.yaml   training hyperparameters
 #   src/training/train_asymmetric.py        training entry point
 #SBATCH --job-name=sfx-lodo-fold
@@ -86,6 +86,11 @@ if [[ -n "${TRAIN_SEED:-}" ]]; then
     SEED_ARGS=(--seed "${TRAIN_SEED}")
 fi
 
+NVME_ARGS=()
+if [[ -n "${CACHE_NVME:-}" ]]; then
+    NVME_ARGS=(--cache-nvme "${CACHE_NVME}")
+fi
+
 module load mamba/latest
 source activate sfx-hitfinder
 source .secrets/wandb.env
@@ -95,7 +100,7 @@ python -u -m src.training.train_asymmetric \
     --config "${TRAIN_CONFIG:-configs/supervised/resnet18_asymmetric.yaml}" \
     --run-name-prefix "${RUN_NAME_PREFIX}" \
     --folds "${FOLD}" \
-    --cache-nvme "${CACHE_NVME:-/tmp/sfx_frame_cache}" \
+    "${NVME_ARGS[@]}" \
     "${RESUME_FLAG}" \
     "${SEED_ARGS[@]}" \
     --tags supervised,resnet18,asymmetric-pipeline,lodo-cached

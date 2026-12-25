@@ -372,9 +372,8 @@ class FrameCache:
 def verify_cache_or_raise(frame_cache: FrameCache | None, cfg: dict) -> None:
     """Fail fast if the configured frame cache does not match this run's config.
 
-    A tier with no manifest is skipped, not an error: the NVMe tier is staged
-    per fold and may legitimately be empty. But if *no* tier carries a manifest
-    the caller has pointed at a cache that was never built, which is an error.
+    A tier with no manifest is skipped, not an error. But if *no* tier carries a
+    manifest, the caller has pointed at a cache that was never built.
     """
     if frame_cache is None:
         return
@@ -388,15 +387,36 @@ def verify_cache_or_raise(frame_cache: FrameCache | None, cfg: dict) -> None:
         raise CacheStaleError(
             f"no cache manifest found in any configured root: {roots_desc} — "
             "each configured root exists as a directory but contains no "
-            f"{MANIFEST_NAME} (e.g. an empty staging directory, or a stray "
-            "leftover dir). Has scripts/build_frame_cache.py (or the NVMe "
-            "staging step) been run for this root? Build the cache with "
-            "scripts/build_frame_cache.py, or pass --no-cache to run without it."
+            f"{MANIFEST_NAME} (e.g. an empty or stray directory). Has "
+            "scripts/build_frame_cache.py been run for this root? Build the cache "
+            "with scripts/build_frame_cache.py, or pass --no-cache to run without it."
         )
+
+
+def local_cache_root(cache_cfg: dict) -> Path | None:
+    """`cache.nvme_root` with environment variables (``$USER``) expanded."""
+    value = cache_cfg.get("nvme_root")
+    return Path(os.path.expandvars(value)) if value else None
+
+
+def _local_copy_problem(local: Path, root: Path | None) -> str | None:
+    """Why the local copy must not be read, or None when it is current."""
+    if not local.is_dir():
+        return "directory missing"
+    if not (local / MANIFEST_NAME).is_file():
+        return "no manifest (never synced, or a sync was interrupted)"
+    if root is None or not (root / MANIFEST_NAME).is_file():
+        return "cannot be checked: cache.root has no manifest"
+    if (local / MANIFEST_NAME).read_bytes() != (root / MANIFEST_NAME).read_bytes():
+        return "cache rebuilt since the last sync"
+    return None
 
 
 def frame_cache_from_cfg(cfg: dict) -> FrameCache | None:
     """Build a two-tier FrameCache from the `cache:` block of a run config.
+
+    The local tier is used only when its manifest equals the permanent one;
+    otherwise a warning says why and reads go to `cache.root`.
 
     Returns None when caching is disabled or no configured root exists on this
     node — callers treat None as "compute everything live", which is exactly the
@@ -405,13 +425,22 @@ def frame_cache_from_cfg(cfg: dict) -> FrameCache | None:
     cache_cfg = cfg.get("cache") or {}
     if not cache_cfg.get("enabled", False):
         return None
+    value = cache_cfg.get("root")
+    root = Path(value) if value else None
     roots: list[Path] = []
-    for key in ("nvme_root", "root"):
-        value = cache_cfg.get(key)
-        if value:
-            path = Path(value)
-            if path.is_dir():
-                roots.append(path)
+    local = local_cache_root(cache_cfg)
+    if local is not None:
+        problem = _local_copy_problem(local, root)
+        if problem is None:
+            roots.append(local)
+        else:
+            warnings.warn(
+                f"local frame cache {local} not used: {problem}. "
+                "Reading from cache.root; run scripts/sync_frame_cache.sh.",
+                stacklevel=2,
+            )
+    if root is not None and root.is_dir():
+        roots.append(root)
     if not roots:
         return None
     return FrameCache(roots)

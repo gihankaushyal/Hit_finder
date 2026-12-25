@@ -7,7 +7,9 @@ fixture style as tests/test_asymmetric_dataset.py.
 from __future__ import annotations
 
 import random
+import shutil
 import sys
+import warnings
 from pathlib import Path
 
 import h5py
@@ -71,6 +73,7 @@ def test_load_gcn_frame_delegates_to_compute_gcn_frame(synthetic_cxi: Path) -> N
 
 from src.data.frame_cache import (  # noqa: E402
     CACHE_DTYPE,
+    MANIFEST_NAME,
     CacheMissError,
     CacheStaleError,
     FrameCache,
@@ -542,34 +545,73 @@ class TestCacheFromConfig:
 
         assert frame_cache_from_cfg({}) is None
 
-    def test_nvme_root_comes_first(self, tmp_path: Path) -> None:
+    @staticmethod
+    def _tiers(tmp_path: Path) -> tuple[Path, Path, dict]:
+        """A permanent and a local tier with identical manifests, and their config."""
+        nfs, nvme = tmp_path / "nfs", tmp_path / "nvme"
+        nfs.mkdir()
+        nvme.mkdir()
+        write_manifest(nfs, CFG)
+        (nvme / MANIFEST_NAME).write_bytes((nfs / MANIFEST_NAME).read_bytes())
+        cfg = {"cache": {"enabled": True, "root": str(nfs), "nvme_root": str(nvme)}}
+        return nfs, nvme, cfg
+
+    def test_current_local_copy_comes_first(self, tmp_path: Path) -> None:
         from src.data.frame_cache import frame_cache_from_cfg
 
-        nvme = tmp_path / "nvme"
-        nvme.mkdir()
-        nfs = tmp_path / "nfs"
-        nfs.mkdir()
-        cfg = {"cache": {"enabled": True, "root": str(nfs), "nvme_root": str(nvme)}}
-        cache = frame_cache_from_cfg(cfg)
+        nfs, nvme, cfg = self._tiers(tmp_path)
+        with warnings.catch_warnings():
+            warnings.simplefilter("error")
+            cache = frame_cache_from_cfg(cfg)
         assert cache is not None
         assert cache.roots == [nvme, nfs]
 
-    def test_absent_nvme_root_is_dropped(self, tmp_path: Path) -> None:
-        """Staging may not have run on this node — that is not an error."""
+    @pytest.mark.parametrize(
+        "damage, reason",
+        [
+            (lambda nvme: shutil.rmtree(nvme), "directory missing"),
+            (lambda nvme: (nvme / MANIFEST_NAME).unlink(), "no manifest"),
+            (
+                lambda nvme: (nvme / MANIFEST_NAME).write_text("{}"),
+                "rebuilt since the last sync",
+            ),
+        ],
+    )
+    def test_unusable_local_copy_is_dropped_with_a_warning(
+        self, tmp_path: Path, damage, reason: str
+    ) -> None:
         from src.data.frame_cache import frame_cache_from_cfg
 
-        nfs = tmp_path / "nfs"
-        nfs.mkdir()
-        cfg = {
-            "cache": {
-                "enabled": True,
-                "root": str(nfs),
-                "nvme_root": str(tmp_path / "does_not_exist"),
-            }
-        }
-        cache = frame_cache_from_cfg(cfg)
+        nfs, nvme, cfg = self._tiers(tmp_path)
+        damage(nvme)
+        with pytest.warns(UserWarning, match=reason):
+            cache = frame_cache_from_cfg(cfg)
         assert cache is not None
         assert cache.roots == [nfs]
+
+    def test_local_copy_is_dropped_when_it_cannot_be_checked(
+        self, tmp_path: Path
+    ) -> None:
+        from src.data.frame_cache import frame_cache_from_cfg
+
+        nfs, _, cfg = self._tiers(tmp_path)
+        (nfs / MANIFEST_NAME).unlink()
+        with pytest.warns(UserWarning, match="cannot be checked"):
+            cache = frame_cache_from_cfg(cfg)
+        assert cache is not None
+        assert cache.roots == [nfs]
+
+    def test_variables_in_nvme_root_are_expanded(
+        self, tmp_path: Path, monkeypatch
+    ) -> None:
+        from src.data.frame_cache import frame_cache_from_cfg
+
+        nfs, nvme, cfg = self._tiers(tmp_path)
+        monkeypatch.setenv("SFX_TEST_TIER", "nvme")
+        cfg["cache"]["nvme_root"] = f"{tmp_path}/$SFX_TEST_TIER"
+        cache = frame_cache_from_cfg(cfg)
+        assert cache is not None
+        assert cache.roots == [nvme, nfs]
 
     def test_no_usable_root_returns_none(self, tmp_path: Path) -> None:
         from src.data.frame_cache import frame_cache_from_cfg
