@@ -1,4 +1,4 @@
-"""The legacy v1 submit scripts refuse to run and point at their replacements.
+"""Legacy scripts refuse to run and point at their replacements.
 
 Each runs in a temp directory with stub `sbatch` and `python` first on PATH; the gate
 sits before any scheduler or training call, so both logs must stay empty.
@@ -9,6 +9,7 @@ from __future__ import annotations
 import os
 import stat
 import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -25,6 +26,10 @@ DEPRECATED = {
     "submit_epix_smoketest.sh": "submit_epix_cache_smoketest.sh",
     "submit_agipd_smoketest.sh": "submit_epix_cache_smoketest.sh",
     "submit_resonet_smoketest.sh": "submit_epix_cache_smoketest.sh",
+    # the per-job /tmp staging chain, never read by the training jobs
+    "stage_frame_cache.sh": "sync_frame_cache.sh",
+    "cleanup_ssl_stage.sh": "sync_frame_cache.sh",
+    "stage_ssl_data.sh": "sync_frame_cache.sh",
 }
 
 STUB = '#!/bin/bash\necho "$0 $*" >> "$STUB_DIR/calls.log"\n'
@@ -73,6 +78,7 @@ def test_no_current_script_is_deprecated():
         "submit_asymmetric_lodo_all.sh",
         "submit_asymmetric_lodo_fold.sh",
         "submit_epix_cache_smoketest.sh",
+        "sync_frame_cache.sh",
     ):
         assert "DEPRECATED" not in (SCRIPTS / name).read_text(), name
 
@@ -103,3 +109,23 @@ def test_smoke_tests_do_not_point_at_a_production_run(script, tmp_path):
     )
     assert "--run-name-prefix" not in proc.stderr  # no production LODO command
     assert "submit_epix_cache_smoketest.sh" in proc.stderr
+
+
+def test_staging_planner_refuses_to_run(tmp_path):
+    proc = subprocess.run(
+        [
+            sys.executable,
+            str(SCRIPTS / "plan_cache_staging.py"),
+            "--config",
+            "nowhere.yaml",
+            "--fold",
+            "1",
+        ],
+        cwd=tmp_path,
+        capture_output=True,
+        text=True,
+        timeout=120,
+    )
+    assert proc.returncode == 1
+    assert "DEPRECATED" in proc.stderr
+    assert "sync_frame_cache.sh" in proc.stderr

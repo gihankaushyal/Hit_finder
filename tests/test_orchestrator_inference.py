@@ -7,6 +7,7 @@ logs its arguments; no test here can reach the real scheduler.
 from __future__ import annotations
 
 import os
+import re
 import shutil
 import stat
 import subprocess
@@ -25,6 +26,7 @@ echo "$n"
 
 FINETUNE_ALL = "submit_ssl_finetune_all.sh"
 TRACK1_ALL = "submit_asymmetric_lodo_all.sh"
+PRETRAIN_ALL = "submit_ssl_pretrain_all.sh"
 PRETRAIN_PREFIX = "mae-vits16-v2"
 FINETUNE_RUN = "vits16-mae-finetune-v2-fold1-seed42"
 PROBE_RUN = "vits16-mae-probe-v2-fold1-seed42"
@@ -40,7 +42,7 @@ def sandbox(tmp_path):
         for cfg in (REPO / "configs" / sub).glob("*.yaml"):
             shutil.copy(cfg, work / "configs" / sub / cfg.name)
     shutil.copy(REPO / "configs" / "base.yaml", work / "configs" / "base.yaml")
-    for script in (FINETUNE_ALL, TRACK1_ALL):
+    for script in (FINETUNE_ALL, TRACK1_ALL, PRETRAIN_ALL):
         shutil.copy(SCRIPTS / script, work / "scripts" / script)
     stub_dir, bin_dir = tmp_path / "stub", tmp_path / "bin"
     stub_dir.mkdir()
@@ -53,7 +55,7 @@ def sandbox(tmp_path):
         "PATH": f"{bin_dir}:{os.environ['PATH']}",
         "STUB_DIR": str(stub_dir),
     }
-    for var in ("RESUME_FLAG", "SLURM_RESTART_COUNT"):
+    for var in ("RESUME_FLAG", "SLURM_RESTART_COUNT", "CACHE_NVME", "TRAIN_SEED"):
         env.pop(var, None)
     # A broken fixture must fail loudly instead of reaching the real scheduler.
     resolved = subprocess.run(
@@ -320,10 +322,65 @@ class TestTrack1TwoPass:
             "--override-training",
             "--resume-training",
         ]
-        stages = [l for l in _log(stub) if "stage_frame_cache.sh" in l]
-        cleanups = [l for l in _log(stub) if "cleanup_ssl_stage.sh" in l]
-        assert len(stages) == 3 and len(cleanups) == 3
-        assert "afterany" in stages[1] and "afterany" in stages[2]
+        _assert_one_sync_then_parallel_folds(
+            _log(stub), jobs, "configs/supervised/resnet18_asymmetric.yaml"
+        )
+
+
+def _assert_one_sync_then_parallel_folds(
+    log: list[str], jobs: list[str], config: str
+) -> None:
+    syncs = [line for line in log if "sync_frame_cache.sh" in line]
+    assert len(syncs) == 1
+    assert f"CONFIG={config}" in syncs[0]
+    assert "--dependency" not in syncs[0]
+    sync_id = syncs[0].split(":")[0]
+    # every fold waits for the sync only, never for another fold
+    for job in jobs:
+        assert f"--dependency=afterany:{sync_id} " in job
+        assert "CACHE_NVME" not in job
+    assert len(log) == len(jobs) + 1
+
+
+class TestCacheSync:
+    def test_no_folds_submits_nothing(self, sandbox):
+        work, env, stub = sandbox
+        proc = _run(work, env, FINETUNE_ALL, *FT_ARGS[:-2], "--folds")
+        assert proc.returncode == 1
+        assert "no valid fold IDs" in proc.stderr
+        assert _log(stub) == []
+
+    def test_finetune_and_probe_folds_share_one_sync(self, sandbox):
+        work, env, stub = sandbox
+        for fold in (1, 2):
+            _pretrain_ckpt(work, fold)
+        proc = _run(work, env, FINETUNE_ALL, *FT_ARGS[:-1], "1", "2")
+        assert proc.returncode == 0, proc.stderr
+        jobs = [line for line in _log(stub) if "submit_ssl_finetune.sh" in line]
+        assert len(jobs) == 4
+        _assert_one_sync_then_parallel_folds(
+            _log(stub), jobs, "configs/ssl/mae_finetune.yaml"
+        )
+
+    def test_pretrain_folds_share_one_sync(self, sandbox):
+        work, env, stub = sandbox
+        proc = _run(
+            work,
+            env,
+            PRETRAIN_ALL,
+            "--run-name-prefix",
+            PRETRAIN_PREFIX,
+            "--folds",
+            "1",
+            "2",
+            "3",
+        )
+        assert proc.returncode == 0, proc.stderr
+        jobs = [line for line in _log(stub) if "submit_ssl_pretrain.sh" in line]
+        assert len(jobs) == 3
+        _assert_one_sync_then_parallel_folds(
+            _log(stub), jobs, "configs/ssl/mae_pretrain.yaml"
+        )
 
 
 @pytest.fixture
@@ -348,8 +405,17 @@ def job_sandbox(sandbox):
     (bin_dir / "activate").write_text("")  # `source activate <env>` finds it on PATH
     (work / ".secrets").mkdir()
     (work / ".secrets" / "wandb.env").write_text("")
-    for script in ("submit_asymmetric_lodo_fold.sh", "submit_ssl_finetune.sh"):
-        shutil.copy(SCRIPTS / script, work / "scripts" / script)
+    for script in (
+        "submit_asymmetric_lodo_fold.sh",
+        "submit_ssl_finetune.sh",
+        "submit_ssl_pretrain.sh",
+        "sync_frame_cache.sh",
+    ):
+        # submit_ssl_pretrain.sh names the env's python by path; the stub cannot shadow that
+        text = (SCRIPTS / script).read_text()
+        (work / "scripts" / script).write_text(
+            re.sub(r"(?m)^/\S+/bin/python ", "python ", text)
+        )
     return work, env, stub
 
 
@@ -406,13 +472,53 @@ class TestRequeueFlagPassthrough:
         self._check(proc, stub, restart, requested, expected)
 
 
-@pytest.mark.parametrize(
-    "script",
-    [
-        "submit_asymmetric_lodo_fold.sh",
-        "submit_ssl_finetune.sh",
-        "submit_ssl_pretrain.sh",
-    ],
-)
+FOLD_JOBS = {
+    "submit_asymmetric_lodo_fold.sh": ["1", "resnet18-asymmetric-v2"],
+    "submit_ssl_finetune.sh": ["1", "vits16-mae-v2", PRETRAIN_PREFIX],
+    "submit_ssl_pretrain.sh": ["1", PRETRAIN_PREFIX],
+}
+
+
+class TestLocalCacheTierArgument:
+    """The config holds the default location; CACHE_NVME only overrides it."""
+
+    @pytest.mark.parametrize("script", sorted(FOLD_JOBS))
+    def test_not_passed_by_default(self, job_sandbox, script):
+        work, env, stub = job_sandbox
+        _pretrain_ckpt(work)
+        proc = _run(work, env, script, *FOLD_JOBS[script])
+        assert proc.returncode == 0, proc.stderr
+        assert "--cache-nvme" not in _python_args(stub)
+
+    @pytest.mark.parametrize("script", sorted(FOLD_JOBS))
+    def test_passed_when_cache_nvme_is_set(self, job_sandbox, script):
+        work, env, stub = job_sandbox
+        _pretrain_ckpt(work)
+        env = {**env, "CACHE_NVME": "/somewhere/else"}
+        proc = _run(work, env, script, *FOLD_JOBS[script])
+        assert proc.returncode == 0, proc.stderr
+        args = _python_args(stub)
+        assert args[args.index("--cache-nvme") + 1] == "/somewhere/else"
+
+    @pytest.mark.parametrize(
+        "extra_env, expected",
+        [
+            ({}, "-m scripts.sync_frame_cache --config configs/ssl/mae_finetune.yaml"),
+            (
+                {"CONFIG": "configs/base.yaml", "CACHE_NVME": "/somewhere/else"},
+                "-m scripts.sync_frame_cache --config configs/base.yaml"
+                " --dst /somewhere/else",
+            ),
+        ],
+    )
+    def test_sync_job_command(self, job_sandbox, extra_env, expected):
+        work, env, stub = job_sandbox
+        env = {k: v for k, v in env.items() if k != "CONFIG"}
+        proc = _run(work, {**env, **extra_env}, "sync_frame_cache.sh")
+        assert proc.returncode == 0, proc.stderr
+        assert " ".join(_python_args(stub)) == expected
+
+
+@pytest.mark.parametrize("script", sorted(FOLD_JOBS))
 def test_job_scripts_no_longer_carry_a_shell_requeue_guard(script):
     assert "SLURM_RESTART_COUNT" not in (REPO / "scripts" / script).read_text()

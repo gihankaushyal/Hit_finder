@@ -1,16 +1,13 @@
 #!/bin/bash
 # submit_ssl_pretrain_all.sh — Orchestrate MAE SSL pretraining across LODO folds.
 #
-# Stages each fold's frame-cache working set to /tmp/sfx_frame_cache on NVMe,
-# runs that fold's pretraining job from NVMe, then cleans up before moving to
-# the next fold. Folds run sequentially because each fold's cache working set
-# fills the NVMe tier — they cannot overlap. All jobs are pinned to scg020 so
-# they share the same /tmp NVMe filesystem.
+# Submits one sync job, which brings the persistent NVMe copy of the frame cache
+# on scg020 up to date (seconds when nothing changed), then every fold's
+# pretraining job at once, each waiting for the sync only. If the sync fails the
+# jobs still run, reading the cache from NFS with a warning.
 #
 # Job chain (SLURM dependencies):
-#   stage(1) → pretrain(1) → cleanup(1)
-#                                ↓ afterany
-#                             stage(2) → pretrain(2) → cleanup(2) → …
+#   sync → pretrain(N) for every fold, in parallel
 #
 # Run naming convention (--run-name-prefix, REQUIRED): mae-<backbone>-v<N>
 # e.g. mae-vits16-v2. See src/training/train_ssl_pretrain.py's module docstring
@@ -37,8 +34,7 @@
 #
 # See also:
 #   scripts/submit_ssl_pretrain.sh    single-fold submission (reads CACHE_NVME/RESUME_FLAG env vars)
-#   scripts/stage_frame_cache.sh      per-fold staging job (called automatically)
-#   scripts/cleanup_ssl_stage.sh      cleanup job (called automatically)
+#   scripts/sync_frame_cache.sh       NVMe cache sync job (called automatically)
 
 set -euo pipefail
 
@@ -83,7 +79,6 @@ for fold in "${FOLDS[@]}"; do
     fi
 done
 
-CACHE_NVME="/tmp/sfx_frame_cache"
 CONFIG="configs/ssl/mae_pretrain.yaml"
 # seed lives in base.yaml and may be overridden in the model config (load_config()
 # deep-merges base.yaml with model values winning) — check the model file first.
@@ -97,8 +92,6 @@ fi
 
 mkdir -p logs
 
-# Sequential fold slots: stage(N) → pretrain(N) → cleanup(N) → stage(N+1) → …
-# Each fold's cache working set fills NVMe, so folds cannot overlap.
 # Pass 1: resolve every resume/override answer before submitting anything.
 # Interactive prompt — only possible here (a terminal); the SLURM batch job this
 # submits has no tty and cannot prompt.
@@ -123,30 +116,16 @@ for fold in "${FOLDS[@]}"; do
 done
 
 # Pass 2: submit.
-PREV_DEP=""
+SYNC_JID=$(sbatch --parsable --export=ALL,CONFIG="${CONFIG}" scripts/sync_frame_cache.sh)
+echo "Cache sync:      ${SYNC_JID}"
+
 for fold in "${FOLDS[@]}"; do
     RESUME_FLAG="${RESUME_FLAGS[${fold}]}"
 
-    if [ -n "${PREV_DEP}" ]; then
-        STAGE_JID=$(sbatch --parsable --dependency=afterany:"${PREV_DEP}" \
-            --export=ALL,CONFIG="${CONFIG}" \
-            scripts/stage_frame_cache.sh "${fold}")
-    else
-        STAGE_JID=$(sbatch --parsable \
-            --export=ALL,CONFIG="${CONFIG}" \
-            scripts/stage_frame_cache.sh "${fold}")
-    fi
-    echo "Stage fold ${fold}:    ${STAGE_JID}"
-
-    JID=$(sbatch --parsable --dependency=afterok:"${STAGE_JID}" \
-        --export=ALL,CACHE_NVME="${CACHE_NVME}",RESUME_FLAG="${RESUME_FLAG}" \
+    JID=$(sbatch --parsable --dependency=afterany:"${SYNC_JID}" \
+        --export=ALL,RESUME_FLAG="${RESUME_FLAG}" \
         scripts/submit_ssl_pretrain.sh "${fold}" "${RUN_NAME_PREFIX}" "${EPOCHS}")
-    echo "Pretrain fold ${fold}: ${JID} (after ${STAGE_JID})"
-
-    CLEAN_JID=$(sbatch --parsable --dependency=afterany:"${JID}" \
-        scripts/cleanup_ssl_stage.sh)
-    echo "Cleanup fold ${fold}:  ${CLEAN_JID} (after ${JID})"
-    PREV_DEP="${CLEAN_JID}"
+    echo "Pretrain fold ${fold}: ${JID} (after ${SYNC_JID})"
 done
 
 echo ""

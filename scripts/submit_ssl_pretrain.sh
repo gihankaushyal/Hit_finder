@@ -2,9 +2,9 @@
 # submit_ssl_pretrain.sh — SLURM job: MAE SSL pretraining for a single LODO fold.
 #
 # Reads preprocessed frames from the on-disk frame cache (read→assemble→PF8→GCN,
-# precomputed once — see configs/ssl/mae_pretrain.yaml's cache: block). Pass
-# CACHE_NVME to read from a fold-staged NVMe tier (see scripts/stage_frame_cache.sh);
-# omit it to read from the default NVMe path (empty unless staged beforehand).
+# precomputed once — see configs/ssl/mae_pretrain.yaml's cache: block). The copy
+# on scg020's NVMe (cache.nvme_root, see scripts/sync_frame_cache.sh) is read when
+# it is current; otherwise the job warns and reads from NFS.
 #
 # Run naming convention (run_name_prefix, REQUIRED): mae-<backbone>-v<N>
 # e.g. mae-vits16-v2. See src/training/train_ssl_pretrain.py's module docstring.
@@ -27,8 +27,8 @@
 #   sbatch scripts/submit_ssl_pretrain.sh 1 mae-vits16-v2 100      # smoke run, 100 epochs
 #
 # Environment variables (set automatically by submit_ssl_pretrain_all.sh):
-#   CACHE_NVME    Path to this fold's NVMe-staged frame-cache tier
-#                 (default /tmp/sfx_frame_cache). See scripts/stage_frame_cache.sh.
+#   CACHE_NVME    Local frame-cache copy to read instead of the config's
+#                 cache.nvme_root. Kept up to date by scripts/sync_frame_cache.sh.
 #   RESUME_FLAG   --resume-training (default) or --override-training. Decides what
 #                 happens when last.pt already exists for the resolved run name.
 #                 The default lets a job resubmitted after a timeout continue.
@@ -37,8 +37,8 @@
 #                 so a requeue never deletes its own progress.
 #
 # See also:
-#   scripts/submit_ssl_pretrain_all.sh   multi-fold submission with per-fold NVMe staging
-#   scripts/stage_frame_cache.sh         per-fold staging job (called automatically)
+#   scripts/submit_ssl_pretrain_all.sh   multi-fold submission after an NVMe cache sync
+#   scripts/sync_frame_cache.sh          NVMe cache sync job
 #   configs/ssl/mae_pretrain.yaml        pretraining hyperparameters
 #   src/training/train_ssl_pretrain.py   training entry point
 #SBATCH --job-name=sfx-ssl-pretrain
@@ -69,6 +69,11 @@ RUN_NAME_PREFIX="${2:?run_name_prefix required, e.g. mae-vits16-v2}"
 EPOCHS="${3:-}"   # optional; omit for full 400-epoch run
 RESUME_FLAG="${RESUME_FLAG:---resume-training}"
 
+NVME_ARGS=()
+if [[ -n "${CACHE_NVME:-}" ]]; then
+    NVME_ARGS=(--cache-nvme "${CACHE_NVME}")
+fi
+
 module load mamba/latest
 source activate sfx-hitfinder
 source .secrets/wandb.env
@@ -84,5 +89,5 @@ fi
     --fold "${FOLD}" \
     --run-name-prefix "${RUN_NAME_PREFIX}" \
     "${RESUME_FLAG}" \
-    --cache-nvme "${CACHE_NVME:-/tmp/sfx_frame_cache}" \
+    "${NVME_ARGS[@]}" \
     ${EPOCHS_ARG}

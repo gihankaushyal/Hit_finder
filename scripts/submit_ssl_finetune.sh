@@ -35,8 +35,8 @@
 #   TRAIN_SEED    Fine-tune seed (default: the config's seed, 42). Names the run ...-seed<S>[suffix].
 #                 Single-fold scripts only: the *_all.sh orchestrators do not forward it.
 #                 The pretrain checkpoint is NOT re-seeded: it is always the config-seed one.
-#   CACHE_NVME    Path to this fold's NVMe-staged frame-cache tier
-#                 (default /tmp/sfx_frame_cache). See scripts/stage_frame_cache.sh.
+#   CACHE_NVME    Local frame-cache copy to read instead of the config's
+#                 cache.nvme_root. Kept up to date by scripts/sync_frame_cache.sh.
 #   RESUME_FLAG   --resume-training (default), --override-training or --inference-only.
 #                 Decides what happens when best.pt already exists for the resolved
 #                 run name. --inference-only evaluates it without training and needs
@@ -46,7 +46,7 @@
 #                 so a requeue never deletes its own progress.
 #
 # See also:
-#   scripts/submit_ssl_finetune_all.sh   multi-fold submission with per-fold NVMe staging
+#   scripts/submit_ssl_finetune_all.sh   multi-fold submission after an NVMe cache sync
 #   src/training/train_ssl_finetune.py   training entry point
 #SBATCH --job-name=sfx-ssl-finetune
 #SBATCH -p general
@@ -109,6 +109,11 @@ if [[ -n "${TRAIN_SEED:-}" ]]; then
     SEED_ARGS=(--seed "${TRAIN_SEED}")
 fi
 
+NVME_ARGS=()
+if [[ -n "${CACHE_NVME:-}" ]]; then
+    NVME_ARGS=(--cache-nvme "${CACHE_NVME}")
+fi
+
 module load mamba/latest
 source activate sfx-hitfinder
 source .secrets/wandb.env
@@ -119,7 +124,7 @@ python -m src.training.train_ssl_finetune \
     --fold "${FOLD}" \
     --run-name-prefix "${RUN_NAME_PREFIX}" \
     "${PRETRAIN_ARGS[@]}" \
-    --cache-nvme "${CACHE_NVME:-/tmp/sfx_frame_cache}" \
+    "${NVME_ARGS[@]}" \
     "${RESUME_FLAG}" \
     "${SEED_ARGS[@]}" \
     "${EXTRA[@]}"

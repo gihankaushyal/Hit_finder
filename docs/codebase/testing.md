@@ -54,7 +54,8 @@ pytest tests/ -v
 | `test_hitfinders.py` | 23 | All hitfinder backends + `get_hitfinder()` factory + MockHitfinder | `MockHitfinder` |
 | `test_dataset.py` | 14 | `UnlabeledDataset`, `MultiFrameCXIDataset` (deprecated), loaders | synthetic CXI + `MockHitfinder` |
 | `test_asymmetric_dataset.py` | 45 | `AsymmetricCXIDataset`: centroid crops, miss crops, peak-aware cutout, `crops_per_frame`, epoch-varying crops, positive jitter | `MockHitfinder` |
-| `test_frame_cache.py` | 45 | `_compute_gcn_frame` / `_load_gcn_frame` split, manifest staleness, two-tier resolution, cache-from-config, LODO wiring, bit-exactness gate (skipped without a real cache) | synthetic CXI fixture |
+| `test_frame_cache.py` | 51 | `_compute_gcn_frame` / `_load_gcn_frame` split, manifest staleness, two-tier resolution, damaged-entry fallback, cache-from-config, local-copy checks and warnings, LODO wiring, bit-exactness gate (skipped without a real cache) | synthetic CXI fixture |
+| `test_sync_frame_cache.py` | 49 | `scripts/sync_frame_cache.py`: what is copied, when the copy is refused, permissions and swapped directories, concurrent runs | tmp source and destination folders |
 | `test_models.py` | 4 | `build_supervised_model()` for resnet18/50 | `torch.zeros()` |
 | `test_train_supervised.py` | 3 | `train_one_epoch()`: loss decreases, returns metrics dict | small synthetic loader |
 | `test_train_asymmetric_resume.py` | 12 | Resume-from-checkpoint logic in `src/training/train_asymmetric.py` | tmp checkpoint dir |

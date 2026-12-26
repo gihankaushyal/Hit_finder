@@ -33,8 +33,8 @@
 # in place and the job dies on `import numpy` within seconds (jobs 2885794 and 2885795,
 # 2026-12-01). Starting sbatch from a clean environment gives the job the same environment
 # the original 96 jobs had. It also means that variables of your shell are not passed on
-# (CACHE_NVME, WANDB_MODE, ...): the per-fold scripts' defaults apply, as in the original batch
-# (CACHE_NVME=/tmp/sfx_frame_cache). To pass one on, add it to CLEAN_ENV below.
+# (CACHE_NVME, WANDB_MODE, ...): the per-fold scripts' defaults apply (the cache copy named by
+# the config's cache.nvme_root). To pass one on, add it to CLEAN_ENV below.
 #
 # Jobs read the live checkout: do not switch branches or pull while they are queued.
 
