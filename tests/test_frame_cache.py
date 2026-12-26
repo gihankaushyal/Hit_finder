@@ -6,8 +6,14 @@ fixture style as tests/test_asymmetric_dataset.py.
 
 from __future__ import annotations
 
+import errno
+import multiprocessing as mp
+import os
 import random
+import re
+import shutil
 import sys
+import warnings
 from pathlib import Path
 
 import h5py
@@ -22,6 +28,7 @@ H, W = 512, 512
 N_FRAMES = 4
 LABEL_KEY = "entry_1/labels/hit"
 DATA_KEY = "entry_1/data_1/data"
+needs_non_root = pytest.mark.skipif(os.getuid() == 0, reason="root ignores chmod 0")
 
 
 @pytest.fixture(scope="module")
@@ -71,12 +78,18 @@ def test_load_gcn_frame_delegates_to_compute_gcn_frame(synthetic_cxi: Path) -> N
 
 from src.data.frame_cache import (  # noqa: E402
     CACHE_DTYPE,
+    CENTROIDS_NAME,
+    MANIFEST_NAME,
+    VALID_MASK_NAME,
     CacheMissError,
     CacheStaleError,
     FrameCache,
     build_manifest,
     cache_key,
     entry_dir,
+    frame_cache_from_cfg,
+    local_copy_dir,
+    verify_cache_or_raise,
     verify_manifest,
     write_manifest,
 )
@@ -542,32 +555,245 @@ class TestCacheFromConfig:
 
         assert frame_cache_from_cfg({}) is None
 
-    def test_nvme_root_comes_first(self, tmp_path: Path) -> None:
+    @staticmethod
+    def _tiers(tmp_path: Path) -> tuple[Path, Path, dict]:
+        """A permanent cache, its current local copy, and their config."""
+        nfs, nvme = tmp_path / "nfs", tmp_path / "nvme"
+        nfs.mkdir()
+        write_manifest(nfs, CFG)
+        manifest = (nfs / MANIFEST_NAME).read_bytes()
+        copy = local_copy_dir(nvme, manifest)
+        nvme.mkdir(mode=0o700)
+        copy.mkdir(mode=0o700)
+        (copy / MANIFEST_NAME).write_bytes(manifest)
+        cfg = {"cache": {"enabled": True, "root": str(nfs), "nvme_root": str(nvme)}}
+        return nfs, copy, cfg
+
+    def test_current_local_copy_comes_first(self, tmp_path: Path) -> None:
         from src.data.frame_cache import frame_cache_from_cfg
 
-        nvme = tmp_path / "nvme"
-        nvme.mkdir()
-        nfs = tmp_path / "nfs"
-        nfs.mkdir()
+        nfs, copy, cfg = self._tiers(tmp_path)
+        with warnings.catch_warnings():
+            warnings.simplefilter("error")
+            cache = frame_cache_from_cfg(cfg)
+        assert cache is not None
+        assert cache.roots == [copy, nfs]
+
+    @pytest.mark.parametrize(
+        "damage, reason",
+        [
+            (lambda nfs, copy: shutil.rmtree(copy.parent), "directory missing"),
+            (lambda nfs, copy: shutil.rmtree(copy), "rebuilt since the last sync"),
+            (lambda nfs, copy: (copy / MANIFEST_NAME).unlink(), "no manifest"),
+            (
+                # same length, one digit different
+                lambda nfs, copy: _bump_last_digit(copy / MANIFEST_NAME),
+                "manifest differs",
+            ),
+            (
+                lambda nfs, copy: _bump_last_digit(nfs / MANIFEST_NAME),
+                "rebuilt since the last sync",
+            ),
+            (lambda nfs, copy: copy.chmod(0o770), "writable by others"),
+            (lambda nfs, copy: copy.parent.chmod(0o770), "writable by others"),
+            (lambda nfs, copy: copy.parent.parent.chmod(0o770), "writable by others"),
+            (lambda nfs, copy: copy.chmod(0o707), "writable by others"),
+            (lambda nfs, copy: copy.parent.chmod(0o707), "writable by others"),
+            (lambda nfs, copy: copy.parent.parent.chmod(0o707), "writable by others"),
+            (lambda nfs, copy: _replace_with_symlink(copy.parent), "not a directory"),
+            (lambda nfs, copy: _replace_with_symlink(copy), "not a directory"),
+        ],
+    )
+    def test_unusable_local_copy_is_dropped_with_a_warning(
+        self, tmp_path: Path, damage, reason: str
+    ) -> None:
+        from src.data.frame_cache import frame_cache_from_cfg
+
+        nfs, copy, cfg = self._tiers(tmp_path)
+        damage(nfs, copy)
+        try:
+            with pytest.warns(UserWarning, match=f"{reason}.*Reading from cache.root"):
+                cache = frame_cache_from_cfg(cfg)
+        finally:
+            tmp_path.chmod(0o700)
+        assert cache is not None
+        assert cache.roots == [nfs]
+
+    @pytest.mark.parametrize(
+        "damage, remedy, sync_helps",
+        [
+            (lambda nfs, copy: copy.parent.chmod(0o770), "chmod go-w ", False),
+            (
+                lambda nfs, copy: _replace_with_symlink(copy.parent),
+                "by hand",
+                True,
+            ),
+            (lambda nfs, copy: shutil.rmtree(copy), "sync_frame_cache.sh", True),
+            (
+                lambda nfs, copy: (nfs / MANIFEST_NAME).unlink(),
+                "build_frame_cache",
+                False,
+            ),
+            (
+                lambda nfs, copy: copy.chmod(0o770),
+                r"others\. Delete \S+ by hand, then run",
+                True,
+            ),
+        ],
+        ids=[
+            "permissions",
+            "symlink",
+            "never-synced",
+            "unbuilt-cache",
+            "writable-version-folder",
+        ],
+    )
+    def test_warning_gives_the_remedy_for_the_problem(
+        self, tmp_path: Path, damage, remedy: str, sync_helps: bool
+    ) -> None:
+        from src.data.frame_cache import frame_cache_from_cfg
+
+        nfs, copy, cfg = self._tiers(tmp_path)
+        damage(nfs, copy)
+        with pytest.warns(UserWarning, match=remedy) as caught:
+            frame_cache_from_cfg(cfg)
+        assert ("sync_frame_cache" in str(caught[0].message)) is sync_helps
+
+    @pytest.mark.parametrize("level", ["user", "copies"])
+    def test_directory_swapped_after_the_check_is_not_read(
+        self, tmp_path: Path, level: str
+    ) -> None:
+        from src.data.frame_cache import frame_cache_from_cfg
+
+        user = tmp_path / "user"
+        user.mkdir(mode=0o700)
+        nfs, nvme = tmp_path / "nfs", user / "nvme"
+        cents = [np.zeros((0, 2), np.float32)] * 2
+        _write_cache_entry(
+            nfs, "agipd_20k", "c0", np.full((2, 4, 4), 9.0, np.float32), cents
+        )
+        write_manifest(nfs, CFG)
+        manifest = (nfs / MANIFEST_NAME).read_bytes()
+        copy = local_copy_dir(nvme, manifest)
+        nvme.mkdir(mode=0o700)
+        copy.mkdir(mode=0o700)
+
+        def fill(root: Path, value: float) -> None:
+            _write_cache_entry(
+                root,
+                "agipd_20k",
+                "c0",
+                np.full((2, 4, 4), value, np.float32),
+                cents,
+            )
+            (root / MANIFEST_NAME).write_bytes(manifest)
+
+        fill(copy, 1.0)
         cfg = {"cache": {"enabled": True, "root": str(nfs), "nvme_root": str(nvme)}}
         cache = frame_cache_from_cfg(cfg)
         assert cache is not None
-        assert cache.roots == [nvme, nfs]
 
-    def test_absent_nvme_root_is_dropped(self, tmp_path: Path) -> None:
-        """Staging may not have run on this node — that is not an error."""
+        swapped = user if level == "user" else nvme
+        swapped.rename(swapped.with_name("moved"))
+        fill(copy, 5.0)  # planted under the same path
+
+        cxi = tmp_path / "agipd_20k" / "c0.cxi"
+        assert cache.get(cxi, 0)[0][0, 0] == pytest.approx(1.0)
+        assert cache.roots == [copy, nfs]
+
+    def test_folder_swapped_before_it_is_opened_is_not_read(
+        self, tmp_path: Path, monkeypatch
+    ) -> None:
+        from src.data import frame_cache as module
+
+        nfs, copy, cfg = self._tiers(tmp_path)
+        real_open = module.os.open
+
+        def swap_then_open(path, *args, **kwargs):
+            if Path(path) == copy and not copy.with_name("moved").exists():
+                copy.rename(copy.with_name("moved"))
+                shutil.copytree(copy.with_name("moved"), copy)
+                copy.chmod(0o777)
+            return real_open(path, *args, **kwargs)
+
+        monkeypatch.setattr(module.os, "open", swap_then_open)
+        with pytest.warns(UserWarning, match="writable by others"):
+            cache = module.frame_cache_from_cfg(cfg)
+        assert cache.roots == [nfs]
+
+    def test_local_copy_of_another_user_is_not_read(
+        self, tmp_path: Path, monkeypatch
+    ) -> None:
+        import os
+
         from src.data.frame_cache import frame_cache_from_cfg
 
-        nfs = tmp_path / "nfs"
-        nfs.mkdir()
-        cfg = {
-            "cache": {
-                "enabled": True,
-                "root": str(nfs),
-                "nvme_root": str(tmp_path / "does_not_exist"),
-            }
-        }
+        nfs, _, cfg = self._tiers(tmp_path)
+        uid = os.getuid()
+        monkeypatch.setattr(os, "getuid", lambda: uid + 1)
+        with pytest.warns(UserWarning, match="owned by another user"):
+            cache = frame_cache_from_cfg(cfg)
+        assert cache is not None
+        assert cache.roots == [nfs]
+
+    @needs_non_root
+    def test_unreadable_local_copy_falls_back(self, tmp_path: Path) -> None:
+        from src.data.frame_cache import frame_cache_from_cfg
+
+        nfs, copy, cfg = self._tiers(tmp_path)
+        copy.parent.chmod(0)
+        try:
+            with pytest.warns(UserWarning, match="cannot be read"):
+                cache = frame_cache_from_cfg(cfg)
+        finally:
+            copy.parent.chmod(0o700)
+        assert cache is not None
+        assert cache.roots == [nfs]
+
+    def test_local_copy_is_dropped_when_it_cannot_be_checked(
+        self, tmp_path: Path
+    ) -> None:
+        from src.data.frame_cache import frame_cache_from_cfg
+
+        nfs, _, cfg = self._tiers(tmp_path)
+        (nfs / MANIFEST_NAME).unlink()
+        with pytest.warns(UserWarning, match="cannot be checked"):
+            cache = frame_cache_from_cfg(cfg)
+        assert cache is not None
+        assert cache.roots == [nfs]
+
+    def test_warning_does_not_promise_a_missing_cache_root(
+        self, tmp_path: Path
+    ) -> None:
+        from src.data.frame_cache import frame_cache_from_cfg
+
+        nfs, _, cfg = self._tiers(tmp_path)
+        shutil.rmtree(nfs)
+        with pytest.warns(UserWarning, match="cache.root is not available either"):
+            assert frame_cache_from_cfg(cfg) is None
+
+    def test_variables_in_nvme_root_are_expanded(
+        self, tmp_path: Path, monkeypatch
+    ) -> None:
+        from src.data.frame_cache import frame_cache_from_cfg
+
+        nfs, copy, cfg = self._tiers(tmp_path)
+        monkeypatch.setenv("SFX_TEST_TIER", "nvme")
+        cfg["cache"]["nvme_root"] = f"{tmp_path}/$SFX_TEST_TIER"
         cache = frame_cache_from_cfg(cfg)
+        assert cache is not None
+        assert cache.roots == [copy, nfs]
+
+    def test_unexpanded_variable_in_nvme_root_is_not_read(
+        self, tmp_path: Path, monkeypatch
+    ) -> None:
+        from src.data.frame_cache import frame_cache_from_cfg
+
+        nfs, _, cfg = self._tiers(tmp_path)
+        monkeypatch.delenv("SFX_TEST_TIER", raising=False)
+        cfg["cache"]["nvme_root"] = f"{tmp_path}/$SFX_TEST_TIER"
+        with pytest.warns(UserWarning, match="unexpanded"):
+            cache = frame_cache_from_cfg(cfg)
         assert cache is not None
         assert cache.roots == [nfs]
 
@@ -578,6 +804,207 @@ class TestCacheFromConfig:
             "cache": {"enabled": True, "root": str(tmp_path / "nope")},
         }
         assert frame_cache_from_cfg(cfg) is None
+
+
+def _truncate(path: Path, size: int) -> None:
+    with open(path, "r+b") as handle:
+        handle.truncate(size)
+
+
+def _set_byte(path: Path, marker: bytes, offset: int, value: int) -> None:
+    data = bytearray(path.read_bytes())
+    data[data.index(marker) + offset] = value
+    path.write_bytes(bytes(data))
+
+
+_DAMAGE = {
+    # raise TokenError and NotImplementedError, not the usual read errors
+    "frames-header": lambda det: _set_byte(det / "c0" / "frames.npy", b"}", 0, 32),
+    "mask-header": lambda det: _set_byte(det / VALID_MASK_NAME, b"}", 0, 32),
+    "centroids-compression": lambda det: _set_byte(
+        det / "c0" / CENTROIDS_NAME, b"PK\x01\x02", 10, 99
+    ),
+    "centroids": lambda det: (det / "c0" / CENTROIDS_NAME).unlink(),
+    "mask": lambda det: (det / VALID_MASK_NAME).unlink(),
+    "unreadable": lambda det: (det / "c0" / CENTROIDS_NAME).chmod(0),
+    "short-frames": lambda det: _truncate(det / "c0" / "frames.npy", 140),
+    "empty-frames": lambda det: _truncate(det / "c0" / "frames.npy", 0),
+    "short-centroids": lambda det: _truncate(det / "c0" / CENTROIDS_NAME, 60),
+    "empty-centroids": lambda det: _truncate(det / "c0" / CENTROIDS_NAME, 0),
+    "centroids-without-the-frame": lambda det: np.savez(
+        det / "c0" / CENTROIDS_NAME, other=np.zeros(1)
+    ),
+    "empty-mask": lambda det: _truncate(det / VALID_MASK_NAME, 0),
+}
+
+
+@pytest.mark.parametrize(
+    "damage",
+    [
+        pytest.param(name, marks=needs_non_root) if name == "unreadable" else name
+        for name in _DAMAGE
+    ],
+)
+def test_damaged_local_entry_is_read_from_the_next_root(
+    tmp_path: Path, damage: str
+) -> None:
+    nvme, nfs = tmp_path / "nvme", tmp_path / "nfs"
+    cents = [np.zeros((0, 2), np.float32)] * 2
+    _write_cache_entry(
+        nvme, "agipd_20k", "c0", np.full((2, 4, 4), 1.0, np.float32), cents
+    )
+    _write_cache_entry(
+        nfs, "agipd_20k", "c0", np.full((2, 4, 4), 9.0, np.float32), cents
+    )
+    _DAMAGE[damage](nvme / "agipd_20k")
+
+    fc = FrameCache([nvme, nfs])
+    cxi = tmp_path / "agipd_20k" / "c0.cxi"
+    for _ in range(2):
+        with pytest.warns(UserWarning, match="trying the next root"):
+            frame, mask, _ = fc.get(cxi, 0)
+        assert frame[0, 0] == pytest.approx(9.0)
+        assert mask.all()
+
+
+@pytest.mark.parametrize(
+    "damage, error",
+    [
+        ("short-frames", ValueError),
+        ("empty-centroids", EOFError),
+        ("centroids-compression", NotImplementedError),
+    ],
+)
+def test_damaged_entry_in_the_last_root_is_raised(
+    tmp_path: Path, damage: str, error: type[Exception]
+) -> None:
+    root = tmp_path / "cache"
+    _write_cache_entry(
+        root,
+        "agipd_20k",
+        "c0",
+        np.zeros((2, 4, 4), np.float32),
+        [np.zeros((0, 2), np.float32)] * 2,
+    )
+    _DAMAGE[damage](root / "agipd_20k")
+    with pytest.raises(error):
+        FrameCache([root]).get(tmp_path / "agipd_20k" / "c0.cxi", 0)
+
+
+@needs_non_root
+def test_read_error_in_the_last_root_is_raised(tmp_path: Path) -> None:
+    root = tmp_path / "cache"
+    _write_cache_entry(
+        root,
+        "agipd_20k",
+        "c0",
+        np.zeros((2, 4, 4), np.float32),
+        [np.zeros((0, 2), np.float32)] * 2,
+    )
+    (root / "agipd_20k" / "c0" / CENTROIDS_NAME).chmod(0)
+    with pytest.raises(PermissionError):
+        FrameCache([root]).get(tmp_path / "agipd_20k" / "c0.cxi", 0)
+
+
+def _warning_for_local_error(tmp_path: Path, monkeypatch, error: Exception) -> str:
+    """The warning for a read of the first root that raises `error`."""
+    nvme, nfs = tmp_path / "nvme", tmp_path / "nfs"
+    cents = [np.zeros((0, 2), np.float32)] * 2
+    for root in (nvme, nfs):
+        frames = np.zeros((2, 4, 4), np.float32)
+        _write_cache_entry(root, "agipd_20k", "c0", frames, cents)
+    real_load = np.load
+
+    def load(path, *args, **kwargs):
+        if Path(path).is_relative_to(nvme):
+            raise error
+        return real_load(path, *args, **kwargs)
+
+    monkeypatch.setattr(np, "load", load)
+    with pytest.warns(UserWarning, match="trying the next root") as caught:
+        FrameCache([nvme, nfs]).get(tmp_path / "agipd_20k" / "c0.cxi", 0)
+    return str(caught[0].message)
+
+
+def _delete_advice(tmp_path: Path) -> str:
+    det = tmp_path / "nvme" / "agipd_20k"
+    return (
+        f"once no job uses the copy, delete {det / 'c0'} and "
+        f"{det / VALID_MASK_NAME} by hand, then run "
+        "sbatch scripts/sync_frame_cache.sh."
+    )
+
+
+@pytest.mark.parametrize(
+    "error",
+    [
+        OSError(errno.EMFILE, "Too many open files"),
+        OSError(errno.ENFILE, "File table overflow"),
+        OSError(errno.ENOMEM, "Cannot allocate memory"),
+    ],
+    ids=["emfile", "enfile", "enomem"],
+)
+def test_resource_error_gives_no_delete_advice(
+    tmp_path: Path, monkeypatch, error: Exception
+) -> None:
+    message = _warning_for_local_error(tmp_path, monkeypatch, error)
+    assert f"(OSError: {error})" in message
+    # the advice comes last, so nothing about deleting can follow it
+    assert message.endswith(
+        "This job is out of memory or file handles; the files need no action."
+    )
+
+
+def test_memory_error_keeps_a_way_to_replace_damaged_files(
+    tmp_path: Path, monkeypatch
+) -> None:
+    # a damaged .npy header can ask for more memory than any node has
+    message = _warning_for_local_error(tmp_path, monkeypatch, MemoryError())
+    assert "(MemoryError: )" in message
+    assert message.endswith(
+        "This job may be out of memory, which needs no action on the files. If it "
+        "repeats for the same files with memory to spare, treat them as damaged: "
+        + _delete_advice(tmp_path)
+    )
+
+
+@pytest.mark.parametrize(
+    "error",
+    [TypeError("boom"), OSError(errno.EIO, "Input/output error")],
+    ids=["type", "eio"],
+)
+def test_other_read_error_gives_conditional_delete_advice(
+    tmp_path: Path, monkeypatch, error: Exception
+) -> None:
+    message = _warning_for_local_error(tmp_path, monkeypatch, error)
+    assert f"({type(error).__name__}: {error})" in message
+    assert message.endswith("If these files are damaged, " + _delete_advice(tmp_path))
+
+
+def test_writable_opened_folder_is_to_be_deleted(tmp_path: Path) -> None:
+    from src.data.frame_cache import _held_copy_refusal
+
+    _, copy, _ = TestCacheFromConfig._tiers(tmp_path)
+    manifest = (copy / MANIFEST_NAME).read_bytes()
+    copy.chmod(0o777)
+    fd = os.open(copy, os.O_RDONLY)
+    try:
+        refusal = _held_copy_refusal(fd, copy, manifest)
+    finally:
+        os.close(fd)
+    assert f"writable by others. Delete {copy} by hand" in refusal
+
+
+def _bump_last_digit(path: Path) -> None:
+    text = path.read_text()
+    i = max(i for i, ch in enumerate(text) if ch.isdigit())
+    path.write_text(text[:i] + str((int(text[i]) + 1) % 10) + text[i + 1 :])
+
+
+def _replace_with_symlink(directory: Path) -> None:
+    moved = directory.with_name(directory.name + "-moved")
+    directory.rename(moved)
+    directory.symlink_to(moved)
 
 
 class TestStagingPlan:
@@ -772,3 +1199,98 @@ def test_hitfinder_keys_cover_every_key_get_hitfinder_reads():
         "src/data/frame_cache.py to match (or add a comment there excluding "
         "the new key, like gpu_script_path)."
     )
+
+
+def test_damaged_copy_warning_says_what_to_delete(tmp_path: Path) -> None:
+    nvme, nfs = tmp_path / "nvme", tmp_path / "nfs"
+    cents = [np.zeros((0, 2), np.float32)] * 2
+    for root in (nvme, nfs):
+        _write_cache_entry(
+            root, "agipd_20k", "c0", np.zeros((2, 4, 4), np.float32), cents
+        )
+    _DAMAGE["short-frames"](nvme / "agipd_20k")
+    with pytest.warns(UserWarning, match="trying the next root") as caught:
+        FrameCache([nvme, nfs]).get(tmp_path / "agipd_20k" / "c0.cxi", 0)
+    message = str(caught[0].message)
+    entry, mask = nvme / "agipd_20k" / "c0", nvme / "agipd_20k" / VALID_MASK_NAME
+    assert f"delete {entry} and {mask} by hand" in message
+    assert "sync_frame_cache.sh" in message
+
+
+def _swapped_cache(tmp_path: Path) -> FrameCache:
+    """A cache holding the local copy, whose parent is then swapped for a planted one."""
+    user = tmp_path / "user"
+    user.mkdir(mode=0o700)
+    nfs, nvme = tmp_path / "nfs", user / "nvme"
+
+    def fill(root: Path, value: float, mask: bool) -> None:
+        cents = [np.full((1, 2), value, np.float32)] * 2
+        frames = np.full((2, 4, 4), value, np.float32)
+        _write_cache_entry(root, "agipd_20k", "c0", frames, cents)
+        np.save(root / "agipd_20k" / VALID_MASK_NAME, np.full((4, 4), mask))
+
+    fill(nfs, 9.0, True)
+    write_manifest(nfs, CFG)
+    manifest = (nfs / MANIFEST_NAME).read_bytes()
+    copy = local_copy_dir(nvme, manifest)
+    nvme.mkdir(mode=0o700)
+    copy.mkdir(mode=0o700)
+    fill(copy, 1.0, True)
+    (copy / MANIFEST_NAME).write_bytes(manifest)
+    cache = frame_cache_from_cfg(
+        {"cache": {"enabled": True, "root": str(nfs), "nvme_root": str(nvme)}}
+    )
+    assert cache is not None
+    nvme.rename(nvme.with_name("moved"))
+    fill(copy, 5.0, False)
+    return cache
+
+
+def test_mask_and_centroids_come_from_the_held_folder(tmp_path: Path) -> None:
+    cache = _swapped_cache(tmp_path)
+    frame, mask, centroids = cache.get(tmp_path / "agipd_20k" / "c0.cxi", 0)
+    assert frame[0, 0] == 1.0
+    assert mask.all()
+    assert centroids[0, 0] == 1.0
+
+
+def test_held_copy_warning_names_the_real_paths(tmp_path: Path) -> None:
+    cache = _swapped_cache(tmp_path)
+    copy = cache.roots[0]
+    _DAMAGE["short-frames"](cache._read_dir(copy) / "agipd_20k")
+    with pytest.warns(UserWarning, match="trying the next root") as caught:
+        cache.get(tmp_path / "agipd_20k" / "c0.cxi", 0)
+    det = copy / "agipd_20k"
+    message = str(caught[0].message)
+    assert f"delete {det / 'c0'} and {det / VALID_MASK_NAME} by hand" in message
+
+
+def _read_in_child(cache: FrameCache, cxi: Path, queue) -> None:
+    queue.put(float(cache.get(cxi, 0)[0][0, 0]))
+
+
+def test_forked_worker_reads_the_held_folder(tmp_path: Path) -> None:
+    cache = _swapped_cache(tmp_path)
+    ctx = mp.get_context("fork")
+    queue = ctx.Queue()
+    cxi = tmp_path / "agipd_20k" / "c0.cxi"
+    proc = ctx.Process(target=_read_in_child, args=(cache, cxi, queue))
+    proc.start()
+    value = queue.get(timeout=60)
+    proc.join(timeout=60)
+    assert value == 1.0
+
+
+def test_start_up_check_reads_the_held_folder(tmp_path: Path) -> None:
+    cache = _swapped_cache(tmp_path)
+    changed = {"hitfinder": dict(CFG["hitfinder"], pf8_min_snr=9.0)}
+    write_manifest(cache.roots[0], changed)  # planted under the same path
+    verify_cache_or_raise(cache, CFG)
+
+
+def test_stale_local_copy_is_named_by_its_path(tmp_path: Path) -> None:
+    _, copy, cfg = TestCacheFromConfig._tiers(tmp_path)
+    cache = frame_cache_from_cfg(cfg)
+    changed = {"hitfinder": dict(CFG["hitfinder"], pf8_min_snr=9.0)}
+    with pytest.raises(CacheStaleError, match=re.escape(f"cache at {copy} is stale")):
+        verify_cache_or_raise(cache, changed)

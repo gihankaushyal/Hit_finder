@@ -1,16 +1,13 @@
 #!/bin/bash
 # submit_ssl_finetune_all.sh — Orchestrate Stage B fine-tuning + linear probe.
 #
-# Stages each fold's frame-cache working set to /tmp/sfx_frame_cache on NVMe,
-# runs that fold's full fine-tune and linear probe jobs in parallel from NVMe,
-# then cleans up before moving to the next fold. Folds run sequentially because
-# each fold's cache working set fills the NVMe tier — they cannot overlap.
-# All jobs are pinned to scg020 so they share the same /tmp NVMe filesystem.
+# Submits one sync job, which brings the persistent NVMe copy of the frame cache
+# on scg020 up to date (seconds when nothing changed), then every fold's
+# fine-tune and linear probe jobs at once, each waiting for the sync only. If the
+# sync fails the jobs still run, reading the cache from NFS with a warning.
 #
 # Job chain (SLURM dependencies):
-#   stage(1) → [finetune 1, probe 1] → cleanup(1)
-#                                         ↓ afterany
-#                                      stage(2) → [finetune 2, probe 2] → cleanup(2) → …
+#   sync → [finetune N, probe N] for every fold, in parallel
 #
 # Run naming convention (--run-name-prefix, REQUIRED): <backbone>-mae-v<N>
 # e.g. vits16-mae-v2, expanded to <backbone>-mae-finetune-v<N> and
@@ -44,8 +41,7 @@
 #
 # See also:
 #   scripts/submit_ssl_finetune.sh   single-fold submission (reads CACHE_NVME/RESUME_FLAG env vars)
-#   scripts/stage_frame_cache.sh     per-fold staging job (called automatically)
-#   scripts/cleanup_ssl_stage.sh     cleanup job (called automatically)
+#   scripts/sync_frame_cache.sh      NVMe cache sync job (called automatically)
 
 set -euo pipefail
 
@@ -109,7 +105,6 @@ if ! $RUN_FINETUNE && ! $RUN_PROBE; then
     exit 1
 fi
 
-CACHE_NVME="/tmp/sfx_frame_cache"
 CONFIG="configs/ssl/mae_finetune.yaml"
 # seed lives in base.yaml and may be overridden in the model config (load_config()
 # deep-merges base.yaml with model values winning) — check the model file first.
@@ -186,9 +181,6 @@ resolve_resume_flag() {
     fi
 }
 
-# Sequential fold slots: stage(N) → [finetune N, probe N] → stage(N+1) → …
-# Each fold's cache working set fills NVMe, so folds cannot overlap; the
-# fine-tune and probe for one fold share a working set and do run in parallel.
 # Pass 1: resolve every resume/override answer before submitting anything.
 declare -A FINETUNE_FLAGS PROBE_FLAGS
 for fold in "${FOLDS[@]}"; do
@@ -230,40 +222,25 @@ if [ "${MISSING}" -gt 0 ]; then
 fi
 
 # Pass 2: submit.
-PREV_DEP=""
+SYNC_JID=$(sbatch --parsable --export=ALL,CONFIG="${CONFIG}" scripts/sync_frame_cache.sh)
+echo "Cache sync:       ${SYNC_JID}"
+
 for fold in "${FOLDS[@]}"; do
     FINETUNE_FLAG="${FINETUNE_FLAGS[${fold}]:-}"
     PROBE_FLAG="${PROBE_FLAGS[${fold}]:-}"
 
-    if [ -n "${PREV_DEP}" ]; then
-        STAGE_JID=$(sbatch --parsable --dependency=afterany:"${PREV_DEP}" \
-            scripts/stage_frame_cache.sh "${fold}")
-    else
-        STAGE_JID=$(sbatch --parsable scripts/stage_frame_cache.sh "${fold}")
-    fi
-    echo "Stage fold ${fold}:     ${STAGE_JID}"
-
-    FOLD_JIDS=()
     if $RUN_FINETUNE; then
-        JID=$(sbatch --parsable --dependency=afterok:"${STAGE_JID}" \
-            --export=ALL,CACHE_NVME="${CACHE_NVME}",RESUME_FLAG="${FINETUNE_FLAG}" \
+        JID=$(sbatch --parsable --dependency=afterany:"${SYNC_JID}" \
+            --export=ALL,RESUME_FLAG="${FINETUNE_FLAG}" \
             scripts/submit_ssl_finetune.sh "${fold}" "${RUN_NAME_PREFIX}" "${PRETRAIN_RUN_PREFIX}")
-        FOLD_JIDS+=("${JID}")
-        echo "Fine-tune fold ${fold}: ${JID} (after ${STAGE_JID})"
+        echo "Fine-tune fold ${fold}: ${JID} (after ${SYNC_JID})"
     fi
     if $RUN_PROBE; then
-        JID=$(sbatch --parsable --dependency=afterok:"${STAGE_JID}" \
-            --export=ALL,CACHE_NVME="${CACHE_NVME}",RESUME_FLAG="${PROBE_FLAG}" \
+        JID=$(sbatch --parsable --dependency=afterany:"${SYNC_JID}" \
+            --export=ALL,RESUME_FLAG="${PROBE_FLAG}" \
             scripts/submit_ssl_finetune.sh "${fold}" "${RUN_NAME_PREFIX}" "${PRETRAIN_RUN_PREFIX}" --linear-probe)
-        FOLD_JIDS+=("${JID}")
-        echo "Probe     fold ${fold}: ${JID} (after ${STAGE_JID})"
+        echo "Probe     fold ${fold}: ${JID} (after ${SYNC_JID})"
     fi
-
-    DEPS=$(IFS=:; echo "${FOLD_JIDS[*]}")
-    CLEAN_JID=$(sbatch --parsable --dependency=afterany:"${DEPS}" \
-        scripts/cleanup_ssl_stage.sh)
-    echo "Cleanup fold ${fold}:   ${CLEAN_JID} (after ${DEPS})"
-    PREV_DEP="${CLEAN_JID}"
 done
 
 echo ""
