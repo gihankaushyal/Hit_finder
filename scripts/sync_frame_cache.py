@@ -191,7 +191,8 @@ def _require_finished_build(src: Path, files: list[Path]) -> None:
         raise SyncError(
             f"{len(newer)} file(s), e.g. {src / newer[0]}, are newer than "
             f"{src / MANIFEST_NAME}: a rebuild is running or did not finish. "
-            "Let it finish, or run it again, then rerun."
+            "Let it finish, or re-run the same build command (keeping --overwrite "
+            "if it had it), then run the sync again."
         )
 
 
@@ -245,10 +246,11 @@ def _sync_locked(src: Path, root: Path, dst: Path, marker: dict) -> SyncResult:
 
     # the manifest must not reach the disk ahead of the files it vouches for
     os.sync()
-    if (src / MANIFEST_NAME).read_bytes() != manifest:
-        raise SyncError(f"{src / MANIFEST_NAME} changed during the copy; run again")
     # a builder may have replaced an entry while it was being copied
     _require_finished_build(src, files)
+    # last: a rebuild that finished before the check above has a new manifest
+    if (src / MANIFEST_NAME).read_bytes() != manifest:
+        raise SyncError(f"{src / MANIFEST_NAME} changed during the copy; run again")
     _write_atomic(local_manifest, manifest)
     return SyncResult(shown, len(stale), need)
 

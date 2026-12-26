@@ -21,6 +21,7 @@ absolute-path keys would silently stop resolving.
 
 from __future__ import annotations
 
+import errno
 import hashlib
 import json
 import os
@@ -52,6 +53,7 @@ PIPELINE_VERSION = 2
 FRAMES_NAME = "frames.npy"
 CENTROIDS_NAME = "centroids.npz"
 VALID_MASK_NAME = "valid_mask.npy"
+_OUT_OF_RESOURCES = (errno.EMFILE, errno.ENFILE, errno.ENOMEM)
 
 # Geometry files whose contents change the assembled output. Hashed into the
 # manifest so editing a .geom invalidates the cache.
@@ -370,11 +372,24 @@ class FrameCache:
                 if root == self._roots[-1]:
                     raise
                 # the sync compares size and time, so it cannot see the damage
+                if (
+                    isinstance(exc, MemoryError)
+                    or getattr(exc, "errno", None) in _OUT_OF_RESOURCES
+                ):
+                    advice = (
+                        "This job is out of memory or file handles; the files "
+                        "need no action."
+                    )
+                else:
+                    advice = (
+                        "If these files are damaged, once no job uses the copy, "
+                        f"delete {root / det / stem} and "
+                        f"{root / det / VALID_MASK_NAME} by hand, then run "
+                        "sbatch scripts/sync_frame_cache.sh."
+                    )
                 warnings.warn(
-                    f"cannot read {det}/{stem} from {root}: {exc}; "
-                    "trying the next root. If this repeats, delete "
-                    f"{root / det / stem} and {root / det / VALID_MASK_NAME} by hand, "
-                    "then run scripts/sync_frame_cache.sh.",
+                    f"cannot read {det}/{stem} from {root} "
+                    f"({type(exc).__name__}: {exc}); trying the next root. {advice}",
                     stacklevel=2,
                 )
 

@@ -6,6 +6,7 @@ fixture style as tests/test_asymmetric_dataset.py.
 
 from __future__ import annotations
 
+import errno
 import multiprocessing as mp
 import os
 import random
@@ -905,6 +906,70 @@ def test_read_error_in_the_last_root_is_raised(tmp_path: Path) -> None:
         FrameCache([root]).get(tmp_path / "agipd_20k" / "c0.cxi", 0)
 
 
+def _warning_for_local_error(tmp_path: Path, monkeypatch, error: Exception) -> str:
+    """The warning for a read of the first root that raises `error`."""
+    nvme, nfs = tmp_path / "nvme", tmp_path / "nfs"
+    cents = [np.zeros((0, 2), np.float32)] * 2
+    for root in (nvme, nfs):
+        frames = np.zeros((2, 4, 4), np.float32)
+        _write_cache_entry(root, "agipd_20k", "c0", frames, cents)
+    real_load = np.load
+
+    def load(path, *args, **kwargs):
+        if Path(path).is_relative_to(nvme):
+            raise error
+        return real_load(path, *args, **kwargs)
+
+    monkeypatch.setattr(np, "load", load)
+    with pytest.warns(UserWarning, match="trying the next root") as caught:
+        FrameCache([nvme, nfs]).get(tmp_path / "agipd_20k" / "c0.cxi", 0)
+    return str(caught[0].message)
+
+
+@pytest.mark.parametrize(
+    "error",
+    [
+        MemoryError(),
+        OSError(errno.EMFILE, "Too many open files"),
+        OSError(errno.ENFILE, "File table overflow"),
+        OSError(errno.ENOMEM, "Cannot allocate memory"),
+    ],
+    ids=["memory", "emfile", "enfile", "enomem"],
+)
+def test_resource_error_gives_no_delete_advice(
+    tmp_path: Path, monkeypatch, error: Exception
+) -> None:
+    message = _warning_for_local_error(tmp_path, monkeypatch, error)
+    assert f"({type(error).__name__}: " in message
+    assert "out of memory or file handles" in message
+    assert "delete" not in message
+
+
+def test_other_read_error_gives_conditional_delete_advice(
+    tmp_path: Path, monkeypatch
+) -> None:
+    message = _warning_for_local_error(tmp_path, monkeypatch, TypeError("boom"))
+    det = tmp_path / "nvme" / "agipd_20k"
+    assert "(TypeError: boom)" in message
+    assert "If these files are damaged, once no job uses the copy" in message
+    assert f"delete {det / 'c0'} and {det / VALID_MASK_NAME} by hand" in message
+    assert "sbatch scripts/sync_frame_cache.sh" in message
+
+
+def test_writable_opened_folder_is_to_be_deleted(tmp_path: Path) -> None:
+    from src.data.frame_cache import _held_copy_refusal
+
+    _, copy, _ = TestCacheFromConfig._tiers(tmp_path)
+    manifest = (copy / MANIFEST_NAME).read_bytes()
+    copy.chmod(0o777)
+    fd = os.open(copy, os.O_RDONLY)
+    try:
+        refusal = _held_copy_refusal(fd, copy, manifest)
+    finally:
+        os.close(fd)
+    assert f"writable by others. Delete {copy} by hand" in refusal
+
+
 def _bump_last_digit(path: Path) -> None:
     text = path.read_text()
     i = max(i for i, ch in enumerate(text) if ch.isdigit())
@@ -1162,6 +1227,17 @@ def test_mask_and_centroids_come_from_the_held_folder(tmp_path: Path) -> None:
     assert frame[0, 0] == 1.0
     assert mask.all()
     assert centroids[0, 0] == 1.0
+
+
+def test_held_copy_warning_names_the_real_paths(tmp_path: Path) -> None:
+    cache = _swapped_cache(tmp_path)
+    copy = cache.roots[0]
+    _DAMAGE["short-frames"](cache._read_dir(copy) / "agipd_20k")
+    with pytest.warns(UserWarning, match="trying the next root") as caught:
+        cache.get(tmp_path / "agipd_20k" / "c0.cxi", 0)
+    det = copy / "agipd_20k"
+    message = str(caught[0].message)
+    assert f"delete {det / 'c0'} and {det / VALID_MASK_NAME} by hand" in message
 
 
 def _read_in_child(cache: FrameCache, cxi: Path, queue) -> None:

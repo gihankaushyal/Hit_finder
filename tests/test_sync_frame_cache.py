@@ -263,8 +263,9 @@ class TestUnfinishedBuild:
             sync(src, dst)
         assert _snapshot(copy) == before
 
-    def test_is_not_copied_at_all(self, src: Path, dst: Path) -> None:
-        _make_newer_than_manifest(src, src / ENTRY / "frames.npy")
+    @pytest.mark.parametrize("rel", FILES, ids=str)
+    def test_is_not_copied_at_all(self, src: Path, dst: Path, rel: Path) -> None:
+        _make_newer_than_manifest(src, src / rel)
         with pytest.raises(SyncError, match="newer than"):
             sync(src, dst)
         assert not _copy_of(src, dst).exists()
@@ -280,6 +281,52 @@ class TestUnfinishedBuild:
         with pytest.raises(SyncError, match="newer than"):
             sync(src, dst)
         assert not (_copy_of(src, dst) / MANIFEST_NAME).exists()
+
+    def test_the_remedy_keeps_the_overwrite_flag(self, src: Path, dst: Path) -> None:
+        _make_newer_than_manifest(src, src / ENTRY / "frames.npy")
+        with pytest.raises(SyncError, match="keeping --overwrite if it had it"):
+            sync(src, dst)
+
+    def test_already_current_file_replaced_during_the_copy(
+        self, src: Path, dst: Path, monkeypatch
+    ) -> None:
+        sync(src, dst)
+        (_copy_of(src, dst) / ENTRY / "centroids.npz").unlink()
+        monkeypatch.setattr(
+            sync_mod.os,
+            "sync",
+            lambda: _make_newer_than_manifest(src, src / ENTRY / "frames.npy"),
+        )
+        with pytest.raises(SyncError, match="newer than"):
+            sync(src, dst)
+        assert not (_copy_of(src, dst) / MANIFEST_NAME).exists()
+
+    def test_rebuild_finishing_during_the_flush(
+        self, src: Path, dst: Path, monkeypatch
+    ) -> None:
+        first = _copy_of(src, dst)
+        monkeypatch.setattr(sync_mod.os, "sync", lambda: _rebuild(src))
+        with pytest.raises(SyncError, match="changed during"):
+            sync(src, dst)
+        assert not (first / MANIFEST_NAME).exists()
+
+    def test_rebuild_finishing_between_the_last_checks(
+        self, src: Path, dst: Path, monkeypatch
+    ) -> None:
+        first = _copy_of(src, dst)
+        real_check = sync_mod._require_finished_build
+        calls = []
+
+        def finish_then_check(source: Path, files: list[Path]) -> None:
+            calls.append(None)
+            if len(calls) == 2:  # the check after the copy
+                _rebuild(source)
+            real_check(source, files)
+
+        monkeypatch.setattr(sync_mod, "_require_finished_build", finish_then_check)
+        with pytest.raises(SyncError, match="changed during"):
+            sync(src, dst)
+        assert not (first / MANIFEST_NAME).exists()
 
 
 class TestInterrupted:
