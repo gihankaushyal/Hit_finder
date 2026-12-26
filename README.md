@@ -264,7 +264,7 @@ python -m src.training.train_asymmetric --config configs/supervised/resnet18_asy
 
 ```bash
 python -m scripts.build_frame_cache --config configs/ssl/mae_pretrain.yaml --cache-root <path>
-sbatch scripts/sync_frame_cache.sh   # SLURM job (scg020): keeps a persistent copy of the whole cache on local NVMe; env CONFIG, CACHE_NVME
+sbatch scripts/sync_frame_cache.sh   # SLURM job (scg020): copies the whole cache to local NVMe, one folder per cache version; env CONFIG, CACHE_NVME
 ```
 
 SLURM submit scripts live in `scripts/` (start from `scripts/templates/slurm_gpu_job.sh`). A local repository dashboard (TypeScript, Hono API + React/Vite) is described in [dashboard/README.md](dashboard/README.md).

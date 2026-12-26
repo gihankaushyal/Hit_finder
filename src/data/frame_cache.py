@@ -24,6 +24,7 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import stat
 import subprocess
 import warnings
 from collections import OrderedDict
@@ -301,51 +302,60 @@ class FrameCache:
         found_out_of_range = False
         for root in self._roots:
             entry = root / det / stem
-            frames_path = entry / FRAMES_NAME
-            if not frames_path.is_file():
-                continue
+            try:
+                frames_path = entry / FRAMES_NAME
+                if not frames_path.is_file():
+                    continue
 
-            key = (str(root), det, stem)
-            cached_memmap = self._frames.get(key)
-            memmap = (
-                cached_memmap
-                if cached_memmap is not None
-                else np.load(frames_path, mmap_mode="r")
-            )
-            if not 0 <= frame_idx < memmap.shape[0]:
-                # This root's copy is truncated/partial; a later root may have
-                # a complete copy of the same entry, so keep searching instead
-                # of failing on the first (possibly stale) match. Nothing was
-                # registered into self._frames/_centroids yet, so there is
-                # nothing to roll back.
-                found_out_of_range = True
-                continue
+                key = (str(root), det, stem)
+                cached_memmap = self._frames.get(key)
+                memmap = (
+                    cached_memmap
+                    if cached_memmap is not None
+                    else np.load(frames_path, mmap_mode="r")
+                )
+                if not 0 <= frame_idx < memmap.shape[0]:
+                    # This root's copy is truncated/partial; a later root may have
+                    # a complete copy of the same entry, so keep searching instead
+                    # of failing on the first (possibly stale) match. Nothing was
+                    # registered into self._frames/_centroids yet, so there is
+                    # nothing to roll back.
+                    found_out_of_range = True
+                    continue
 
-            # Load centroids before registering the memmap into self._frames
-            # — if this raises, self._frames/_centroids are left untouched
-            # instead of holding a frames entry with no matching centroids.
-            cached_npz = self._centroids.get(key)
-            npz = (
-                cached_npz
-                if cached_npz is not None
-                else np.load(entry / CENTROIDS_NAME)
-            )
+                # Load centroids before registering the memmap into self._frames
+                # — if this raises, self._frames/_centroids are left untouched
+                # instead of holding a frames entry with no matching centroids.
+                cached_npz = self._centroids.get(key)
+                npz = (
+                    cached_npz
+                    if cached_npz is not None
+                    else np.load(entry / CENTROIDS_NAME)
+                )
 
-            if cached_memmap is None:
-                self._frames[key] = memmap
-                self._evict_lru()
-            else:
-                self._frames.move_to_end(key)
-            if cached_npz is None:
-                self._centroids[key] = npz
-            else:
-                self._centroids.move_to_end(key)
+                if cached_memmap is None:
+                    self._frames[key] = memmap
+                    self._evict_lru()
+                else:
+                    self._frames.move_to_end(key)
+                if cached_npz is None:
+                    self._centroids[key] = npz
+                else:
+                    self._centroids.move_to_end(key)
 
-            # Slicing a memmap and casting produces a fresh writable array, so
-            # downstream in-place ops (fill_gaps_after_gcn) cannot touch the file.
-            frame = np.asarray(memmap[frame_idx], dtype=np.float32)
-            centroids = np.asarray(npz[centroid_key(frame_idx)], dtype=np.float32)
-            return frame, self._mask(root, det), centroids
+                # Slicing a memmap and casting produces a fresh writable array, so
+                # downstream in-place ops (fill_gaps_after_gcn) cannot touch the file.
+                frame = np.asarray(memmap[frame_idx], dtype=np.float32)
+                centroids = np.asarray(npz[centroid_key(frame_idx)], dtype=np.float32)
+                return frame, self._mask(root, det), centroids
+            except OSError as exc:
+                if root == self._roots[-1]:
+                    raise
+                warnings.warn(
+                    f"cannot read {det}/{stem} from {root}: {exc}; "
+                    "trying the next root",
+                    stacklevel=2,
+                )
 
         if found_out_of_range:
             # Distinct from a normal "not staged yet" miss below: every root
@@ -399,24 +409,63 @@ def local_cache_root(cache_cfg: dict) -> Path | None:
     return Path(os.path.expandvars(value)) if value else None
 
 
-def _local_copy_problem(local: Path, root: Path | None) -> str | None:
-    """Why the local copy must not be read, or None when it is current."""
-    if not local.is_dir():
-        return "directory missing"
-    if not (local / MANIFEST_NAME).is_file():
-        return "no manifest (never synced, or a sync was interrupted)"
-    if root is None or not (root / MANIFEST_NAME).is_file():
-        return "cannot be checked: cache.root has no manifest"
-    if (local / MANIFEST_NAME).read_bytes() != (root / MANIFEST_NAME).read_bytes():
-        return "cache rebuilt since the last sync"
+def local_copy_dir(nvme_root: Path, manifest: bytes) -> Path:
+    """The folder under `nvme_root` that holds the copy of this cache version."""
+    return nvme_root / hashlib.sha256(manifest).hexdigest()[:12]
+
+
+def private_dir_problem(info: os.stat_result) -> str | None:
+    """Why a directory with this lstat result cannot be trusted, or None."""
+    if not stat.S_ISDIR(info.st_mode):
+        return "is not a directory"
+    if info.st_uid != os.getuid():
+        return "is owned by another user"
+    if info.st_mode & 0o022:
+        return "is writable by others"
     return None
+
+
+def _current_local_copy(
+    nvme_root: Path, root: Path | None
+) -> tuple[Path | None, str | None]:
+    """(folder to read, None), or (None, why the local copy must not be read)."""
+    if "$" in str(nvme_root):
+        return None, "unexpanded variable in cache.nvme_root"
+    try:
+        if not nvme_root.exists():
+            return None, "directory missing"
+        # the volume is shared: anyone in its group could have put these there
+        for directory in (nvme_root.parent, nvme_root):
+            problem = private_dir_problem(directory.lstat())
+            if problem:
+                return None, f"{directory} {problem}"
+        if root is None or not (root / MANIFEST_NAME).is_file():
+            return None, "cannot be checked: cache.root has no manifest"
+        manifest = (root / MANIFEST_NAME).read_bytes()
+        copy = local_copy_dir(nvme_root, manifest)
+        if not copy.exists():
+            return None, (
+                "no copy of this cache version "
+                "(never synced, or rebuilt since the last sync)"
+            )
+        problem = private_dir_problem(copy.lstat())
+        if problem:
+            return None, f"{copy} {problem}"
+        if not (copy / MANIFEST_NAME).is_file():
+            return None, "no manifest (a sync is running or was interrupted)"
+        if (copy / MANIFEST_NAME).read_bytes() != manifest:
+            return None, "its manifest differs from the one in cache.root"
+    except OSError as exc:
+        return None, f"cannot be read: {exc}"
+    return copy, None
 
 
 def frame_cache_from_cfg(cfg: dict) -> FrameCache | None:
     """Build a two-tier FrameCache from the `cache:` block of a run config.
 
-    The local tier is used only when its manifest equals the permanent one;
-    otherwise a warning says why and reads go to `cache.root`.
+    The local tier is the folder of `cache.nvme_root` made for the current
+    manifest of `cache.root`. It is used only when it and the two directories
+    above it can be trusted; otherwise a warning says why.
 
     Returns None when caching is disabled or no configured root exists on this
     node — callers treat None as "compute everything live", which is exactly the
@@ -430,13 +479,17 @@ def frame_cache_from_cfg(cfg: dict) -> FrameCache | None:
     roots: list[Path] = []
     local = local_cache_root(cache_cfg)
     if local is not None:
-        problem = _local_copy_problem(local, root)
-        if problem is None:
-            roots.append(local)
+        copy, problem = _current_local_copy(local, root)
+        if copy is not None:
+            roots.append(copy)
         else:
+            after = (
+                "Reading from cache.root; run scripts/sync_frame_cache.sh."
+                if root is not None and root.is_dir()
+                else "cache.root is not available either; frames are computed live."
+            )
             warnings.warn(
-                f"local frame cache {local} not used: {problem}. "
-                "Reading from cache.root; run scripts/sync_frame_cache.sh.",
+                f"local frame cache {local} not used: {problem}. {after}",
                 stacklevel=2,
             )
     if root is not None and root.is_dir():

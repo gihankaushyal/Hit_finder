@@ -94,10 +94,6 @@ if [ "${#FOLDS[@]}" -eq 0 ]; then
     echo "Error: no valid fold IDs provided." >&2; exit 1
 fi
 
-if [ "${#FOLDS[@]}" -eq 0 ]; then
-    echo "Error: no valid fold IDs provided." >&2; exit 1
-fi
-
 for fold in "${FOLDS[@]}"; do
     if [[ ! "${fold}" =~ ^[1-4]$ ]]; then
         echo "Error: invalid fold_id '${fold}' — must be 1–4." >&2; exit 1

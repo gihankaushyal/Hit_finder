@@ -1,14 +1,17 @@
 #!/bin/bash
 # sync_frame_cache.sh — SLURM job: update the persistent NVMe copy of the frame cache.
 #
-# Copies cache.root to cache.nvme_root on scg020 (both from the config), only the
-# files that differ, so a rerun with nothing to do finishes in seconds. Training
-# jobs read the copy while its manifest equals the permanent one and fall back to
-# NFS with a warning otherwise. Submitted by the *_all.sh orchestrators, ahead of
-# their fold jobs; run it by hand after rebuilding the cache.
+# Copies cache.root into a folder of cache.nvme_root on scg020 (both from the
+# config) named after the cache manifest, only the files that differ, so a rerun
+# with nothing to do finishes in seconds. Training jobs read the folder that
+# matches the current manifest and fall back to NFS with a warning otherwise.
+# Submitted by the *_all.sh orchestrators, ahead of their fold jobs; run it by
+# hand after rebuilding the cache.
 #
-# It never cleans the destination. When it refuses a directory (other contents,
-# other source or other preprocessing parameters), delete that directory by hand.
+# Each rebuild of the cache is copied in full into a new folder. Old folders are
+# never deleted: remove them by hand once no job uses them. The copy is private
+# to the user who ran the sync. When the script refuses a directory (other
+# contents or another source), delete that directory by hand.
 #
 # Usage:
 #   sbatch scripts/sync_frame_cache.sh
