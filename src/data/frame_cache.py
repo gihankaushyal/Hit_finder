@@ -28,7 +28,6 @@ import stat
 import subprocess
 import warnings
 import weakref
-import zipfile
 from collections import OrderedDict
 from collections.abc import Sequence
 from datetime import datetime, timezone
@@ -211,22 +210,24 @@ def manifest_diff(cache_root: Path, cfg: dict) -> str | None:
     return _first_difference(build_manifest(cfg)["params"], on_disk)
 
 
-def verify_manifest(cache_root: Path, cfg: dict) -> None:
+def verify_manifest(cache_root: Path, cfg: dict, shown: Path | None = None) -> None:
     """Raise CacheStaleError naming the first differing key.
 
     Fails loudly and early rather than letting a stale cache silently corrupt
-    an experiment.
+    an experiment. `shown` names the cache in messages when `cache_root` is a
+    descriptor path.
     """
     manifest_path = Path(cache_root) / MANIFEST_NAME
+    shown = Path(cache_root) if shown is None else shown
     if not manifest_path.is_file():
         raise CacheStaleError(
-            f"no manifest at {manifest_path}; build the cache with "
+            f"no manifest at {shown / MANIFEST_NAME}; build the cache with "
             "`python -m scripts.build_frame_cache` or pass --no-cache."
         )
     diff = manifest_diff(cache_root, cfg)
     if diff is not None:
         raise CacheStaleError(
-            f"frame cache at {cache_root} is stale: {diff}. "
+            f"frame cache at {shown} is stale: {diff}. "
             "Rebuild the cache or pass --no-cache."
         )
 
@@ -364,13 +365,16 @@ class FrameCache:
                 frame = np.asarray(memmap[frame_idx], dtype=np.float32)
                 centroids = np.asarray(npz[centroid_key(frame_idx)], dtype=np.float32)
                 return frame, self._mask(root, det), centroids
-            # beyond OSError, what a truncated or damaged file raises
-            except (OSError, ValueError, EOFError, KeyError, zipfile.BadZipFile) as exc:
+            # a damaged file can raise almost anything, e.g. TokenError
+            except Exception as exc:
                 if root == self._roots[-1]:
                     raise
+                # the sync compares size and time, so it cannot see the damage
                 warnings.warn(
                     f"cannot read {det}/{stem} from {root}: {exc}; "
-                    "trying the next root",
+                    "trying the next root. If this repeats, delete "
+                    f"{root / det / stem} and {root / det / VALID_MASK_NAME} by hand, "
+                    "then run scripts/sync_frame_cache.sh.",
                     stacklevel=2,
                 )
 
@@ -406,8 +410,10 @@ def verify_cache_or_raise(frame_cache: FrameCache | None, cfg: dict) -> None:
         return
     verified = 0
     for root in frame_cache.roots:
-        if (root / MANIFEST_NAME).exists():
-            verify_manifest(root, cfg)
+        # a held folder is checked through its descriptor, as it is read
+        read_dir = frame_cache._read_dir(root)
+        if (read_dir / MANIFEST_NAME).exists():
+            verify_manifest(read_dir, cfg, shown=root)
             verified += 1
     if verified == 0:
         roots_desc = ", ".join(str(r) for r in frame_cache.roots)
@@ -442,11 +448,15 @@ def private_dir_problem(info: os.stat_result) -> str | None:
     return None
 
 
-def private_dir_remedy(problem: str, path: Path) -> str:
-    """What to do about a `private_dir_problem` of `path`."""
-    if problem == "is writable by others":
+def private_dir_remedy(problem: str, path: Path, holds_frames: bool = False) -> str:
+    """What to do about a `private_dir_problem` of `path`.
+
+    `holds_frames`: what others may have written there would be read as frames,
+    so restoring the permissions is not enough.
+    """
+    if problem == "is writable by others" and not holds_frames:
         return f"Run: chmod go-w {path}"
-    if problem == "is not a directory":
+    if problem in ("is not a directory", "is writable by others"):
         return f"Delete {path} by hand"
     return f"Have its owner remove {path}, or set another cache.nvme_root"
 
@@ -454,21 +464,24 @@ def private_dir_remedy(problem: str, path: Path) -> str:
 _RUN_SYNC = "Run scripts/sync_frame_cache.sh."
 
 
-def _dir_refusal(info: os.stat_result, path: Path) -> str | None:
+def _dir_refusal(
+    info: os.stat_result, path: Path, holds_frames: bool = False
+) -> str | None:
     """Why `path` must not be read and what to do about it, or None."""
     problem = private_dir_problem(info)
     if problem is None:
         return None
-    text = f"{path} {problem}. {private_dir_remedy(problem, path)}"
-    # a removed link or file leaves nothing to read until the next sync
-    if problem == "is not a directory":
+    remedy = private_dir_remedy(problem, path, holds_frames)
+    text = f"{path} {problem}. {remedy}"
+    # after a removal there is nothing to read until the next sync
+    if remedy.startswith("Delete "):
         return f"{text}, then run scripts/sync_frame_cache.sh."
     return f"{text}."
 
 
 def _held_copy_refusal(fd: int, copy: Path, manifest: bytes) -> str | None:
     """Why the opened version folder `copy` must not be read, or None."""
-    refusal = _dir_refusal(os.fstat(fd), copy)
+    refusal = _dir_refusal(os.fstat(fd), copy, holds_frames=True)
     if refusal:
         return refusal
     local = Path(f"/proc/self/fd/{fd}") / MANIFEST_NAME
@@ -513,7 +526,7 @@ def _open_local_copy(
                     f"(never synced, or rebuilt since the last sync). {_RUN_SYNC}"
                 ),
             )
-        refusal = _dir_refusal(copy.lstat(), copy)
+        refusal = _dir_refusal(copy.lstat(), copy, holds_frames=True)
         if refusal:
             return None, None, refusal
         # held open, so a directory swapped in under the same name is not read

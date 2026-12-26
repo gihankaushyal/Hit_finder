@@ -6,8 +6,10 @@ fixture style as tests/test_asymmetric_dataset.py.
 
 from __future__ import annotations
 
+import multiprocessing as mp
 import os
 import random
+import re
 import shutil
 import sys
 import warnings
@@ -84,7 +86,9 @@ from src.data.frame_cache import (  # noqa: E402
     build_manifest,
     cache_key,
     entry_dir,
+    frame_cache_from_cfg,
     local_copy_dir,
+    verify_cache_or_raise,
     verify_manifest,
     write_manifest,
 )
@@ -629,8 +633,19 @@ class TestCacheFromConfig:
                 "build_frame_cache",
                 False,
             ),
+            (
+                lambda nfs, copy: copy.chmod(0o770),
+                r"others\. Delete \S+ by hand, then run",
+                True,
+            ),
         ],
-        ids=["permissions", "symlink", "never-synced", "unbuilt-cache"],
+        ids=[
+            "permissions",
+            "symlink",
+            "never-synced",
+            "unbuilt-cache",
+            "writable-version-folder",
+        ],
     )
     def test_warning_gives_the_remedy_for_the_problem(
         self, tmp_path: Path, damage, remedy: str, sync_helps: bool
@@ -795,7 +810,19 @@ def _truncate(path: Path, size: int) -> None:
         handle.truncate(size)
 
 
+def _set_byte(path: Path, marker: bytes, offset: int, value: int) -> None:
+    data = bytearray(path.read_bytes())
+    data[data.index(marker) + offset] = value
+    path.write_bytes(bytes(data))
+
+
 _DAMAGE = {
+    # raise TokenError and NotImplementedError, not the usual read errors
+    "frames-header": lambda det: _set_byte(det / "c0" / "frames.npy", b"}", 0, 32),
+    "mask-header": lambda det: _set_byte(det / VALID_MASK_NAME, b"}", 0, 32),
+    "centroids-compression": lambda det: _set_byte(
+        det / "c0" / CENTROIDS_NAME, b"PK\x01\x02", 10, 99
+    ),
     "centroids": lambda det: (det / "c0" / CENTROIDS_NAME).unlink(),
     "mask": lambda det: (det / VALID_MASK_NAME).unlink(),
     "unreadable": lambda det: (det / "c0" / CENTROIDS_NAME).chmod(0),
@@ -841,7 +868,11 @@ def test_damaged_local_entry_is_read_from_the_next_root(
 
 @pytest.mark.parametrize(
     "damage, error",
-    [("short-frames", ValueError), ("empty-centroids", EOFError)],
+    [
+        ("short-frames", ValueError),
+        ("empty-centroids", EOFError),
+        ("centroids-compression", NotImplementedError),
+    ],
 )
 def test_damaged_entry_in_the_last_root_is_raised(
     tmp_path: Path, damage: str, error: type[Exception]
@@ -1078,3 +1109,87 @@ def test_hitfinder_keys_cover_every_key_get_hitfinder_reads():
         "src/data/frame_cache.py to match (or add a comment there excluding "
         "the new key, like gpu_script_path)."
     )
+
+
+def test_damaged_copy_warning_says_what_to_delete(tmp_path: Path) -> None:
+    nvme, nfs = tmp_path / "nvme", tmp_path / "nfs"
+    cents = [np.zeros((0, 2), np.float32)] * 2
+    for root in (nvme, nfs):
+        _write_cache_entry(
+            root, "agipd_20k", "c0", np.zeros((2, 4, 4), np.float32), cents
+        )
+    _DAMAGE["short-frames"](nvme / "agipd_20k")
+    with pytest.warns(UserWarning, match="trying the next root") as caught:
+        FrameCache([nvme, nfs]).get(tmp_path / "agipd_20k" / "c0.cxi", 0)
+    message = str(caught[0].message)
+    entry, mask = nvme / "agipd_20k" / "c0", nvme / "agipd_20k" / VALID_MASK_NAME
+    assert f"delete {entry} and {mask} by hand" in message
+    assert "sync_frame_cache.sh" in message
+
+
+def _swapped_cache(tmp_path: Path) -> FrameCache:
+    """A cache holding the local copy, whose parent is then swapped for a planted one."""
+    user = tmp_path / "user"
+    user.mkdir(mode=0o700)
+    nfs, nvme = tmp_path / "nfs", user / "nvme"
+
+    def fill(root: Path, value: float, mask: bool) -> None:
+        cents = [np.full((1, 2), value, np.float32)] * 2
+        frames = np.full((2, 4, 4), value, np.float32)
+        _write_cache_entry(root, "agipd_20k", "c0", frames, cents)
+        np.save(root / "agipd_20k" / VALID_MASK_NAME, np.full((4, 4), mask))
+
+    fill(nfs, 9.0, True)
+    write_manifest(nfs, CFG)
+    manifest = (nfs / MANIFEST_NAME).read_bytes()
+    copy = local_copy_dir(nvme, manifest)
+    nvme.mkdir(mode=0o700)
+    copy.mkdir(mode=0o700)
+    fill(copy, 1.0, True)
+    (copy / MANIFEST_NAME).write_bytes(manifest)
+    cache = frame_cache_from_cfg(
+        {"cache": {"enabled": True, "root": str(nfs), "nvme_root": str(nvme)}}
+    )
+    assert cache is not None
+    nvme.rename(nvme.with_name("moved"))
+    fill(copy, 5.0, False)
+    return cache
+
+
+def test_mask_and_centroids_come_from_the_held_folder(tmp_path: Path) -> None:
+    cache = _swapped_cache(tmp_path)
+    frame, mask, centroids = cache.get(tmp_path / "agipd_20k" / "c0.cxi", 0)
+    assert frame[0, 0] == 1.0
+    assert mask.all()
+    assert centroids[0, 0] == 1.0
+
+
+def _read_in_child(cache: FrameCache, cxi: Path, queue) -> None:
+    queue.put(float(cache.get(cxi, 0)[0][0, 0]))
+
+
+def test_forked_worker_reads_the_held_folder(tmp_path: Path) -> None:
+    cache = _swapped_cache(tmp_path)
+    ctx = mp.get_context("fork")
+    queue = ctx.Queue()
+    cxi = tmp_path / "agipd_20k" / "c0.cxi"
+    proc = ctx.Process(target=_read_in_child, args=(cache, cxi, queue))
+    proc.start()
+    value = queue.get(timeout=60)
+    proc.join(timeout=60)
+    assert value == 1.0
+
+
+def test_start_up_check_reads_the_held_folder(tmp_path: Path) -> None:
+    cache = _swapped_cache(tmp_path)
+    changed = {"hitfinder": dict(CFG["hitfinder"], pf8_min_snr=9.0)}
+    write_manifest(cache.roots[0], changed)  # planted under the same path
+    verify_cache_or_raise(cache, CFG)
+
+
+def test_stale_local_copy_is_named_by_its_path(tmp_path: Path) -> None:
+    _, copy, cfg = TestCacheFromConfig._tiers(tmp_path)
+    cache = frame_cache_from_cfg(cfg)
+    changed = {"hitfinder": dict(CFG["hitfinder"], pf8_min_snr=9.0)}
+    with pytest.raises(CacheStaleError, match=re.escape(f"cache at {copy} is stale")):
+        verify_cache_or_raise(cache, changed)

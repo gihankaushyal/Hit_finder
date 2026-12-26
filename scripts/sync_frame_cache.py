@@ -9,6 +9,10 @@ are replaced and written back last, after the files have reached the disk, so an
 interrupted copy is never read. A copy holding a file that `cache.root` no longer
 has is refused and loses its manifest, so jobs stop reading it.
 
+A `cache.root` holding a file newer than its manifest is refused before the copy
+is touched: the builder writes the manifest last, so a rebuild is running or did
+not finish.
+
 Cache files and old version folders are never deleted: remove them by hand once
 no job uses them. The destination and its parent must be real directories of this
 user that nobody else can write to, given by a path without symlinks; the copy is
@@ -75,10 +79,12 @@ def _write_atomic(path: Path, data: bytes) -> None:
     os.replace(tmp, path)
 
 
-def _require_private(info: os.stat_result, path: Path) -> None:
+def _require_private(
+    info: os.stat_result, path: Path, holds_frames: bool = False
+) -> None:
     problem = private_dir_problem(info)
     if problem:
-        remedy = private_dir_remedy(problem, path)
+        remedy = private_dir_remedy(problem, path, holds_frames)
         raise SyncError(f"{path} {problem}. {remedy} and rerun.")
 
 
@@ -177,6 +183,18 @@ def _copy_one(source: Path, target: Path) -> None:
         raise
 
 
+def _require_finished_build(src: Path, files: list[Path]) -> None:
+    """Refuse a source whose manifest does not cover all of its files."""
+    written = (src / MANIFEST_NAME).stat().st_mtime_ns
+    newer = [r for r in files if (src / r).stat().st_mtime_ns > written]
+    if newer:
+        raise SyncError(
+            f"{len(newer)} file(s), e.g. {src / newer[0]}, are newer than "
+            f"{src / MANIFEST_NAME}: a rebuild is running or did not finish. "
+            "Let it finish, or run it again, then rerun."
+        )
+
+
 def _sync_locked(src: Path, root: Path, dst: Path, marker: dict) -> SyncResult:
     _check_marker(root, dst, marker)
     if not (root / MARKER_NAME).is_file():
@@ -185,9 +203,10 @@ def _sync_locked(src: Path, root: Path, dst: Path, marker: dict) -> SyncResult:
     # read under the lock: a rebuild may have finished while waiting for it
     manifest = (src / MANIFEST_NAME).read_bytes()
     files = _source_files(src)
+    _require_finished_build(src, files)
     copy, shown = local_copy_dir(root, manifest), local_copy_dir(dst, manifest)
     copy.mkdir(exist_ok=True)
-    _require_private(copy.lstat(), shown)
+    _require_private(copy.lstat(), shown, holds_frames=True)
 
     local_manifest = copy / MANIFEST_NAME
     gone = sorted(
@@ -224,10 +243,12 @@ def _sync_locked(src: Path, root: Path, dst: Path, marker: dict) -> SyncResult:
         # list() re-raises the first failed copy
         list(pool.map(lambda rel: _copy_one(src / rel, copy / rel), stale))
 
-    if (src / MANIFEST_NAME).read_bytes() != manifest:
-        raise SyncError(f"{src / MANIFEST_NAME} changed during the copy; run again")
     # the manifest must not reach the disk ahead of the files it vouches for
     os.sync()
+    if (src / MANIFEST_NAME).read_bytes() != manifest:
+        raise SyncError(f"{src / MANIFEST_NAME} changed during the copy; run again")
+    # a builder may have replaced an entry while it was being copied
+    _require_finished_build(src, files)
     _write_atomic(local_manifest, manifest)
     return SyncResult(shown, len(stale), need)
 

@@ -38,6 +38,18 @@ def _rebuild(src: Path, created: str = "day2") -> None:
     _manifest(src, created=created)
 
 
+def _finish_build(src: Path) -> None:
+    """The builder writes the manifest last: make it the newest, bytes unchanged."""
+    newest = max(p.stat().st_mtime_ns for p in src.rglob("*") if p.is_file())
+    os.utime(src / MANIFEST_NAME, ns=(newest, newest))
+
+
+def _make_newer_than_manifest(src: Path, path: Path) -> None:
+    """What an unfinished or running rebuild looks like."""
+    newer = (src / MANIFEST_NAME).stat().st_mtime_ns + 10**10
+    os.utime(path, ns=(newer, newer))
+
+
 @pytest.fixture
 def src(tmp_path: Path) -> Path:
     root = tmp_path / "nfs"
@@ -127,6 +139,11 @@ class TestCopying:
         assert sync(src, dst).copied == 0
         assert (_copy_of(src, dst) / ENTRY / "frames.npy").stat().st_mtime == 1_000_000
 
+    def test_hidden_files_are_not_copied(self, src: Path, dst: Path) -> None:
+        (src / "agipd_20k" / ".nfs000123").write_bytes(b"held open")
+        sync(src, dst)
+        assert not (_copy_of(src, dst) / "agipd_20k" / ".nfs000123").exists()
+
     def test_builder_temporary_mask_is_not_copied(self, src: Path, dst: Path) -> None:
         temporary = Path("agipd_20k") / "valid_mask.npy.123.abc.tmp.npy"
         (src / temporary).write_bytes(b"partial")
@@ -139,6 +156,7 @@ class TestCopying:
         before = frames.stat()
         frames.write_bytes(b"x" * before.st_size)
         os.utime(frames, ns=(before.st_atime_ns, before.st_mtime_ns + 10**10))
+        _finish_build(src)
         assert sync(src, dst).copied == 1
         _assert_mirrors(src, dst)
 
@@ -150,6 +168,7 @@ class TestCopying:
         old = target.read_bytes()
         with open(target, "rb") as held:
             (src / ENTRY / "frames.npy").write_bytes(b"changed" * 50)
+            _finish_build(src)
             sync(src, dst)
             assert held.read() == old
 
@@ -207,6 +226,61 @@ class TestCopying:
         assert not worker.is_alive()
         _assert_mirrors(src, dst)
 
+    def test_waits_for_a_shared_lock_and_reads_the_manifest_afterwards(
+        self, src: Path, dst: Path
+    ) -> None:
+        sync(src, dst)
+        errors = []
+
+        def run() -> None:
+            try:
+                sync(src, dst)
+            except Exception as exc:  # surfaced by the assert below
+                errors.append(exc)
+
+        worker = threading.Thread(target=run, daemon=True)
+        with open(dst / LOCK_NAME) as lock:
+            fcntl.flock(lock, fcntl.LOCK_SH)
+            worker.start()
+            worker.join(timeout=0.5)
+            assert worker.is_alive()
+            _rebuild(src)  # finishes while the sync is waiting
+        worker.join(timeout=30)
+        assert not worker.is_alive()
+        assert errors == []
+        _assert_mirrors(src, dst)
+
+
+class TestUnfinishedBuild:
+    def test_leaves_the_copy_as_it_was(self, src: Path, dst: Path) -> None:
+        sync(src, dst)
+        copy = _copy_of(src, dst)
+        before = _snapshot(copy)
+        frames = src / ENTRY / "frames.npy"
+        frames.write_bytes(b"new build" * 50)  # manifest not rewritten yet
+        _make_newer_than_manifest(src, frames)
+        with pytest.raises(SyncError, match="newer than .*cache_manifest.json"):
+            sync(src, dst)
+        assert _snapshot(copy) == before
+
+    def test_is_not_copied_at_all(self, src: Path, dst: Path) -> None:
+        _make_newer_than_manifest(src, src / ENTRY / "frames.npy")
+        with pytest.raises(SyncError, match="newer than"):
+            sync(src, dst)
+        assert not _copy_of(src, dst).exists()
+
+    def test_entry_replaced_during_the_copy_writes_no_manifest(
+        self, src: Path, dst: Path, monkeypatch
+    ) -> None:
+        monkeypatch.setattr(
+            sync_mod.os,
+            "sync",
+            lambda: _make_newer_than_manifest(src, src / ENTRY / "frames.npy"),
+        )
+        with pytest.raises(SyncError, match="newer than"):
+            sync(src, dst)
+        assert not (_copy_of(src, dst) / MANIFEST_NAME).exists()
+
 
 class TestInterrupted:
     def test_interrupted_first_sync_can_be_rerun(
@@ -238,6 +312,7 @@ class TestInterrupted:
             with pytest.raises(SyncError, match="changed during"):
                 sync(src, dst)
         assert not (_copy_of(src, dst) / MANIFEST_NAME).exists()
+        _finish_build(src)
         sync(src, dst)
         _assert_mirrors(src, dst)
 
@@ -273,6 +348,36 @@ class TestInterrupted:
         with pytest.raises(SyncError):
             sync(src, dst)
         assert list(dst.rglob("*.tmp")) == []
+
+    def test_failed_recopy_keeps_the_file_a_job_may_open(
+        self, src: Path, dst: Path, monkeypatch
+    ) -> None:
+        sync(src, dst)
+        target = _copy_of(src, dst) / ENTRY / "frames.npy"
+        old = target.read_bytes()
+        (src / ENTRY / "frames.npy").write_bytes(b"changed" * 50)
+        _finish_build(src)
+        seen = []
+
+        def fail_partway(reader, writer, *args):
+            writer.write(b"partial")
+            writer.flush()
+            seen.append(target.read_bytes())
+            raise OSError("disk trouble")
+
+        monkeypatch.setattr(sync_mod.shutil, "copyfileobj", fail_partway)
+        with pytest.raises(SyncError, match="disk trouble"):
+            sync(src, dst)
+        assert seen == [old]
+        assert target.read_bytes() == old
+
+    def test_damaged_local_manifest_is_written_again(
+        self, src: Path, dst: Path
+    ) -> None:
+        sync(src, dst)
+        (_copy_of(src, dst) / MANIFEST_NAME).write_bytes(b"")
+        sync(src, dst)
+        _assert_mirrors(src, dst)
 
     def test_data_reaches_the_disk_before_the_manifest_is_written(
         self, src: Path, dst: Path, monkeypatch
@@ -315,6 +420,7 @@ class TestInterrupted:
         sync(src, dst)
         frames = src / ENTRY / "frames.npy"
         frames.write_bytes(b"changed" * 50)
+        _finish_build(src)
         free = frames.stat().st_size + sync_mod.RESERVE_BYTES
         monkeypatch.setattr(sync_mod.shutil, "disk_usage", lambda p: Usage(0, 0, free))
         assert sync(src, dst).copied == 1
@@ -341,6 +447,7 @@ class TestInterrupted:
         sync(src, dst)
         frames = src / ENTRY / "frames.npy"
         frames.write_bytes(b"changed" * 50)  # same manifest, different entry
+        _finish_build(src)
         if free is None:
             free = frames.stat().st_size + sync_mod.RESERVE_BYTES - 1
         monkeypatch.setattr(sync_mod.shutil, "disk_usage", lambda p: Usage(0, 0, free))
@@ -381,6 +488,14 @@ class TestRefusals:
         with pytest.raises(SyncError, match="no cache files"):
             sync(src, dst)
 
+    def test_source_with_a_symlinked_file(
+        self, src: Path, dst: Path, tmp_path: Path
+    ) -> None:
+        (tmp_path / "elsewhere.npz").write_bytes(b"x")
+        (src / ENTRY / "extra.npz").symlink_to(tmp_path / "elsewhere.npz")
+        with pytest.raises(SyncError, match="symlink"):
+            sync(src, dst)
+
     def test_source_with_a_symlinked_directory(
         self, src: Path, dst: Path, tmp_path: Path
     ) -> None:
@@ -419,7 +534,11 @@ class TestRefusals:
     @pytest.mark.parametrize(
         "damage, reason",
         [
-            (lambda copy: copy.chmod(0o770), "writable by others.*chmod go-w"),
+            (
+                # its contents may be planted, so chmod is not enough
+                lambda copy: copy.chmod(0o770),
+                r"writable by others\. Delete \S+ by hand and rerun",
+            ),
             (lambda copy: _replace_with_symlink(copy), "not a directory"),
         ],
         ids=["group-writable", "symlink"],
@@ -446,8 +565,8 @@ class TestRefusals:
         real_check = sync_mod._require_private
         moved = dst.parent.with_name("moved")
 
-        def check_then_swap(info, path):
-            real_check(info, path)
+        def check_then_swap(info, path, **kwargs):
+            real_check(info, path, **kwargs)
             if Path(path) == dst.parent and not moved.exists():
                 dst.parent.rename(moved)
                 dst.parent.mkdir(mode=0o700)
@@ -536,6 +655,7 @@ class TestRefusals:
         frames = _copy_of(src, dst) / ENTRY / "frames.npy"
         frames.with_name("frames.npy.tmp").symlink_to(victim)
         (src / ENTRY / "frames.npy").write_bytes(b"changed" * 50)
+        _finish_build(src)
         sync(src, dst)
         assert victim.read_text() == "keep me"
         _assert_mirrors(src, dst)

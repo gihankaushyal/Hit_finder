@@ -12,7 +12,8 @@
 # cache files are never deleted: remove them by hand once no job uses them. The
 # copy is private to the user who ran the sync. When the script refuses, its
 # message says what to do by hand (e.g. delete a directory that holds other
-# contents, another source, or files that cache.root no longer has).
+# contents, another source, or files that cache.root no longer has). It also
+# refuses while a rebuild of cache.root is running or if one did not finish.
 #
 # Usage:
 #   sbatch scripts/sync_frame_cache.sh
