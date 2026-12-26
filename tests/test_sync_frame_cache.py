@@ -284,7 +284,11 @@ class TestUnfinishedBuild:
 
     def test_the_remedy_keeps_the_overwrite_flag(self, src: Path, dst: Path) -> None:
         _make_newer_than_manifest(src, src / ENTRY / "frames.npy")
-        with pytest.raises(SyncError, match="keeping --overwrite if it had it"):
+        remedy = (
+            r"If it is still running, let it finish\. If it stopped, re-run the "
+            r"same build command \(keeping --overwrite if it had it\)"
+        )
+        with pytest.raises(SyncError, match=remedy):
             sync(src, dst)
 
     def test_already_current_file_replaced_during_the_copy(

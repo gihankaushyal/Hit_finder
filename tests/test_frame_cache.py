@@ -926,34 +926,59 @@ def _warning_for_local_error(tmp_path: Path, monkeypatch, error: Exception) -> s
     return str(caught[0].message)
 
 
+def _delete_advice(tmp_path: Path) -> str:
+    det = tmp_path / "nvme" / "agipd_20k"
+    return (
+        f"once no job uses the copy, delete {det / 'c0'} and "
+        f"{det / VALID_MASK_NAME} by hand, then run "
+        "sbatch scripts/sync_frame_cache.sh."
+    )
+
+
 @pytest.mark.parametrize(
     "error",
     [
-        MemoryError(),
         OSError(errno.EMFILE, "Too many open files"),
         OSError(errno.ENFILE, "File table overflow"),
         OSError(errno.ENOMEM, "Cannot allocate memory"),
     ],
-    ids=["memory", "emfile", "enfile", "enomem"],
+    ids=["emfile", "enfile", "enomem"],
 )
 def test_resource_error_gives_no_delete_advice(
     tmp_path: Path, monkeypatch, error: Exception
 ) -> None:
     message = _warning_for_local_error(tmp_path, monkeypatch, error)
-    assert f"({type(error).__name__}: " in message
-    assert "out of memory or file handles" in message
-    assert "delete" not in message
+    assert f"(OSError: {error})" in message
+    # the advice comes last, so nothing about deleting can follow it
+    assert message.endswith(
+        "This job is out of memory or file handles; the files need no action."
+    )
 
 
-def test_other_read_error_gives_conditional_delete_advice(
+def test_memory_error_keeps_a_way_to_replace_damaged_files(
     tmp_path: Path, monkeypatch
 ) -> None:
-    message = _warning_for_local_error(tmp_path, monkeypatch, TypeError("boom"))
-    det = tmp_path / "nvme" / "agipd_20k"
-    assert "(TypeError: boom)" in message
-    assert "If these files are damaged, once no job uses the copy" in message
-    assert f"delete {det / 'c0'} and {det / VALID_MASK_NAME} by hand" in message
-    assert "sbatch scripts/sync_frame_cache.sh" in message
+    # a damaged .npy header can ask for more memory than any node has
+    message = _warning_for_local_error(tmp_path, monkeypatch, MemoryError())
+    assert "(MemoryError: )" in message
+    assert message.endswith(
+        "This job may be out of memory, which needs no action on the files. If it "
+        "repeats for the same files with memory to spare, treat them as damaged: "
+        + _delete_advice(tmp_path)
+    )
+
+
+@pytest.mark.parametrize(
+    "error",
+    [TypeError("boom"), OSError(errno.EIO, "Input/output error")],
+    ids=["type", "eio"],
+)
+def test_other_read_error_gives_conditional_delete_advice(
+    tmp_path: Path, monkeypatch, error: Exception
+) -> None:
+    message = _warning_for_local_error(tmp_path, monkeypatch, error)
+    assert f"({type(error).__name__}: {error})" in message
+    assert message.endswith("If these files are damaged, " + _delete_advice(tmp_path))
 
 
 def test_writable_opened_folder_is_to_be_deleted(tmp_path: Path) -> None:

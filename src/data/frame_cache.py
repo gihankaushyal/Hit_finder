@@ -372,21 +372,26 @@ class FrameCache:
                 if root == self._roots[-1]:
                     raise
                 # the sync compares size and time, so it cannot see the damage
-                if (
-                    isinstance(exc, MemoryError)
-                    or getattr(exc, "errno", None) in _OUT_OF_RESOURCES
-                ):
+                delete_advice = (
+                    "once no job uses the copy, "
+                    f"delete {root / det / stem} and "
+                    f"{root / det / VALID_MASK_NAME} by hand, then run "
+                    "sbatch scripts/sync_frame_cache.sh."
+                )
+                if isinstance(exc, MemoryError):
+                    # also raised for a damaged header that asks for a huge array
+                    advice = (
+                        "This job may be out of memory, which needs no action on "
+                        "the files. If it repeats for the same files with memory "
+                        f"to spare, treat them as damaged: {delete_advice}"
+                    )
+                elif getattr(exc, "errno", None) in _OUT_OF_RESOURCES:
                     advice = (
                         "This job is out of memory or file handles; the files "
                         "need no action."
                     )
                 else:
-                    advice = (
-                        "If these files are damaged, once no job uses the copy, "
-                        f"delete {root / det / stem} and "
-                        f"{root / det / VALID_MASK_NAME} by hand, then run "
-                        "sbatch scripts/sync_frame_cache.sh."
-                    )
+                    advice = f"If these files are damaged, {delete_advice}"
                 warnings.warn(
                     f"cannot read {det}/{stem} from {root} "
                     f"({type(exc).__name__}: {exc}); trying the next root. {advice}",

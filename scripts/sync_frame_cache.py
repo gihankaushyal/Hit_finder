@@ -191,8 +191,9 @@ def _require_finished_build(src: Path, files: list[Path]) -> None:
         raise SyncError(
             f"{len(newer)} file(s), e.g. {src / newer[0]}, are newer than "
             f"{src / MANIFEST_NAME}: a rebuild is running or did not finish. "
-            "Let it finish, or re-run the same build command (keeping --overwrite "
-            "if it had it), then run the sync again."
+            "If it is still running, let it finish. If it stopped, re-run the same "
+            "build command (keeping --overwrite if it had it). Then run the sync "
+            "again."
         )
 
 
