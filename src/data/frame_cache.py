@@ -27,6 +27,8 @@ import os
 import stat
 import subprocess
 import warnings
+import weakref
+import zipfile
 from collections import OrderedDict
 from collections.abc import Sequence
 from datetime import datetime, timezone
@@ -244,12 +246,22 @@ class FrameCache:
     drops any handle inherited across a fork. Frame/centroid handles are kept
     in bounded LRU dicts (see MAX_OPEN_CACHE_ENTRIES) and explicitly closed on
     eviction so long runs don't exhaust file descriptors.
+
+    `held` maps a root to an open descriptor of it: that root is then read through
+    the descriptor, so a directory swapped in under its name is not read. Forked
+    workers inherit the descriptor, which is closed with the cache.
     """
 
     def __init__(
-        self, roots: Sequence[Path], max_open_entries: int = MAX_OPEN_CACHE_ENTRIES
+        self,
+        roots: Sequence[Path],
+        max_open_entries: int = MAX_OPEN_CACHE_ENTRIES,
+        held: dict[Path, int] | None = None,
     ) -> None:
         self._roots = [Path(r) for r in roots]
+        self._held = dict(held or {})
+        for fd in self._held.values():
+            weakref.finalize(self, os.close, fd)
         self._pid = os.getpid()
         self._max_open_entries = max_open_entries
         self._frames: OrderedDict[tuple[str, str, str], np.ndarray] = OrderedDict()
@@ -279,11 +291,15 @@ class FrameCache:
             if npz is not None:
                 npz.close()
 
+    def _read_dir(self, root: Path) -> Path:
+        fd = self._held.get(root)
+        return root if fd is None else Path(f"/proc/self/fd/{fd}")
+
     def _mask(self, root: Path, det: str) -> np.ndarray:
         key = (str(root), det)
         mask = self._masks.get(key)
         if mask is None:
-            mask = np.load(root / det / VALID_MASK_NAME)
+            mask = np.load(self._read_dir(root) / det / VALID_MASK_NAME)
             mask.setflags(write=False)  # shared across every frame of this detector
             self._masks[key] = mask
         return mask
@@ -301,7 +317,7 @@ class FrameCache:
         det, stem = cache_key(cxi_path)
         found_out_of_range = False
         for root in self._roots:
-            entry = root / det / stem
+            entry = self._read_dir(root) / det / stem
             try:
                 frames_path = entry / FRAMES_NAME
                 if not frames_path.is_file():
@@ -348,7 +364,8 @@ class FrameCache:
                 frame = np.asarray(memmap[frame_idx], dtype=np.float32)
                 centroids = np.asarray(npz[centroid_key(frame_idx)], dtype=np.float32)
                 return frame, self._mask(root, det), centroids
-            except OSError as exc:
+            # beyond OSError, what a truncated or damaged file raises
+            except (OSError, ValueError, EOFError, KeyError, zipfile.BadZipFile) as exc:
                 if root == self._roots[-1]:
                     raise
                 warnings.warn(
@@ -425,39 +442,93 @@ def private_dir_problem(info: os.stat_result) -> str | None:
     return None
 
 
-def _current_local_copy(
+def private_dir_remedy(problem: str, path: Path) -> str:
+    """What to do about a `private_dir_problem` of `path`."""
+    if problem == "is writable by others":
+        return f"Run: chmod go-w {path}"
+    if problem == "is not a directory":
+        return f"Delete {path} by hand"
+    return f"Have its owner remove {path}, or set another cache.nvme_root"
+
+
+_RUN_SYNC = "Run scripts/sync_frame_cache.sh."
+
+
+def _dir_refusal(info: os.stat_result, path: Path) -> str | None:
+    """Why `path` must not be read and what to do about it, or None."""
+    problem = private_dir_problem(info)
+    if problem is None:
+        return None
+    text = f"{path} {problem}. {private_dir_remedy(problem, path)}"
+    # a removed link or file leaves nothing to read until the next sync
+    if problem == "is not a directory":
+        return f"{text}, then run scripts/sync_frame_cache.sh."
+    return f"{text}."
+
+
+def _held_copy_refusal(fd: int, copy: Path, manifest: bytes) -> str | None:
+    """Why the opened version folder `copy` must not be read, or None."""
+    refusal = _dir_refusal(os.fstat(fd), copy)
+    if refusal:
+        return refusal
+    local = Path(f"/proc/self/fd/{fd}") / MANIFEST_NAME
+    if not local.is_file():
+        return f"no manifest (a sync is running or was interrupted). {_RUN_SYNC}"
+    if local.read_bytes() != manifest:
+        return f"its manifest differs from the one in cache.root. {_RUN_SYNC}"
+    return None
+
+
+def _open_local_copy(
     nvme_root: Path, root: Path | None
-) -> tuple[Path | None, str | None]:
-    """(folder to read, None), or (None, why the local copy must not be read)."""
+) -> tuple[Path | None, int | None, str | None]:
+    """(folder to read, its open descriptor, None), or (None, None, why not)."""
     if "$" in str(nvme_root):
-        return None, "unexpanded variable in cache.nvme_root"
+        return None, None, "unexpanded variable in cache.nvme_root. Set the variable."
     try:
         if not nvme_root.exists():
-            return None, "directory missing"
+            return None, None, f"directory missing. {_RUN_SYNC}"
         # the volume is shared: anyone in its group could have put these there
         for directory in (nvme_root.parent, nvme_root):
-            problem = private_dir_problem(directory.lstat())
-            if problem:
-                return None, f"{directory} {problem}"
+            refusal = _dir_refusal(directory.lstat(), directory)
+            if refusal:
+                return None, None, refusal
         if root is None or not (root / MANIFEST_NAME).is_file():
-            return None, "cannot be checked: cache.root has no manifest"
+            return (
+                None,
+                None,
+                (
+                    "cannot be checked: cache.root has no manifest. Check cache.root, "
+                    "or build the cache with scripts/build_frame_cache.py."
+                ),
+            )
         manifest = (root / MANIFEST_NAME).read_bytes()
         copy = local_copy_dir(nvme_root, manifest)
         if not copy.exists():
-            return None, (
-                "no copy of this cache version "
-                "(never synced, or rebuilt since the last sync)"
+            return (
+                None,
+                None,
+                (
+                    "no copy of this cache version "
+                    f"(never synced, or rebuilt since the last sync). {_RUN_SYNC}"
+                ),
             )
-        problem = private_dir_problem(copy.lstat())
-        if problem:
-            return None, f"{copy} {problem}"
-        if not (copy / MANIFEST_NAME).is_file():
-            return None, "no manifest (a sync is running or was interrupted)"
-        if (copy / MANIFEST_NAME).read_bytes() != manifest:
-            return None, "its manifest differs from the one in cache.root"
+        refusal = _dir_refusal(copy.lstat(), copy)
+        if refusal:
+            return None, None, refusal
+        # held open, so a directory swapped in under the same name is not read
+        fd = os.open(copy, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+        try:
+            refusal = _held_copy_refusal(fd, copy, manifest)
+        except OSError:
+            os.close(fd)
+            raise
     except OSError as exc:
-        return None, f"cannot be read: {exc}"
-    return copy, None
+        return None, None, f"cannot be read: {exc}. Check its permissions."
+    if refusal:
+        os.close(fd)
+        return None, None, refusal
+    return copy, fd, None
 
 
 def frame_cache_from_cfg(cfg: dict) -> FrameCache | None:
@@ -477,23 +548,25 @@ def frame_cache_from_cfg(cfg: dict) -> FrameCache | None:
     value = cache_cfg.get("root")
     root = Path(value) if value else None
     roots: list[Path] = []
+    held: dict[Path, int] = {}
     local = local_cache_root(cache_cfg)
     if local is not None:
-        copy, problem = _current_local_copy(local, root)
-        if copy is not None:
+        copy, fd, refusal = _open_local_copy(local, root)
+        if copy is not None and fd is not None:
             roots.append(copy)
+            held[copy] = fd
         else:
             after = (
-                "Reading from cache.root; run scripts/sync_frame_cache.sh."
+                "Reading from cache.root."
                 if root is not None and root.is_dir()
                 else "cache.root is not available either; frames are computed live."
             )
             warnings.warn(
-                f"local frame cache {local} not used: {problem}. {after}",
+                f"local frame cache {local} not used: {refusal} {after}",
                 stacklevel=2,
             )
     if root is not None and root.is_dir():
         roots.append(root)
     if not roots:
         return None
-    return FrameCache(roots)
+    return FrameCache(roots, held=held)

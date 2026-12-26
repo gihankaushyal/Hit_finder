@@ -24,6 +24,7 @@ FILES = (
 )
 SYNC_WRAPPER = Path(__file__).resolve().parents[1] / "scripts" / "sync_frame_cache.sh"
 Usage = namedtuple("Usage", "total used free")
+needs_non_root = pytest.mark.skipif(os.getuid() == 0, reason="root ignores chmod 0")
 
 
 def _manifest(root: Path, gcn_eps: float = 1e-6, created: str = "day1") -> None:
@@ -50,6 +51,14 @@ def src(tmp_path: Path) -> Path:
 @pytest.fixture
 def dst(tmp_path: Path) -> Path:
     return tmp_path / "local" / "sfx_frame_cache"
+
+
+@pytest.fixture(autouse=True)
+def usual_umask():
+    """Directories the tests make must not be group-writable under any runner."""
+    old = os.umask(0o022)
+    yield
+    os.umask(old)
 
 
 @pytest.fixture
@@ -79,6 +88,12 @@ def _snapshot(root: Path) -> dict[str, bytes]:
 
 def _fail_copy(*args, **kwargs):
     raise OSError("disk trouble")
+
+
+def _replace_with_symlink(directory: Path) -> None:
+    moved = directory.with_name(directory.name + "-moved")
+    directory.rename(moved)
+    directory.symlink_to(moved)
 
 
 class TestCopying:
@@ -111,6 +126,12 @@ class TestCopying:
         monkeypatch.setattr(sync_mod.shutil, "copyfileobj", _fail_copy)
         assert sync(src, dst).copied == 0
         assert (_copy_of(src, dst) / ENTRY / "frames.npy").stat().st_mtime == 1_000_000
+
+    def test_builder_temporary_mask_is_not_copied(self, src: Path, dst: Path) -> None:
+        temporary = Path("agipd_20k") / "valid_mask.npy.123.abc.tmp.npy"
+        (src / temporary).write_bytes(b"partial")
+        sync(src, dst)
+        assert not (_copy_of(src, dst) / temporary).exists()
 
     def test_same_size_rewrite_is_copied_again(self, src: Path, dst: Path) -> None:
         sync(src, dst)
@@ -158,6 +179,19 @@ class TestCopying:
         _manifest(src, created="day2")
         sync(src, dst)
         assert not (_copy_of(src, dst) / ENTRY / "centroids.npz").exists()
+
+    def test_missing_local_manifest_is_written_again(
+        self, src: Path, dst: Path
+    ) -> None:
+        sync(src, dst)
+        (_copy_of(src, dst) / MANIFEST_NAME).unlink()
+        sync(src, dst)
+        _assert_mirrors(src, dst)
+
+    def test_existing_destination_is_made_private(self, src: Path, dst: Path) -> None:
+        dst.mkdir(parents=True, mode=0o755)
+        sync(src, dst)
+        assert dst.stat().st_mode & 0o777 == 0o700
 
     def test_waits_for_the_lock(self, src: Path, dst: Path) -> None:
         sync(src, dst)
@@ -207,6 +241,84 @@ class TestInterrupted:
         sync(src, dst)
         _assert_mirrors(src, dst)
 
+    def test_source_rewritten_in_place_during_the_copy_is_not_kept(
+        self, src: Path, dst: Path, monkeypatch
+    ) -> None:
+        frames = src / ENTRY / "frames.npy"
+        real_copy = shutil.copyfileobj
+
+        def rewrite_after_reading(reader, writer, *args):
+            real_copy(reader, writer, *args)
+            if reader.name == str(frames):
+                before = frames.stat()
+                frames.write_bytes(b"y" * before.st_size)
+                os.utime(frames, ns=(before.st_atime_ns, before.st_mtime_ns + 10**10))
+
+        monkeypatch.setattr(sync_mod.shutil, "copyfileobj", rewrite_after_reading)
+        with pytest.raises(SyncError, match="changed during"):
+            sync(src, dst)
+        assert not (_copy_of(src, dst) / MANIFEST_NAME).exists()
+
+    @pytest.mark.parametrize("failure", ["disk error", "source changed"])
+    def test_failed_copy_leaves_no_tmp_file(
+        self, src: Path, dst: Path, monkeypatch, failure: str
+    ) -> None:
+        def fail_partway(reader, writer, *args):
+            writer.write(b"partial")
+            if failure == "disk error":
+                raise OSError("disk trouble")
+            os.utime(reader.name, (1, 1))
+
+        monkeypatch.setattr(sync_mod.shutil, "copyfileobj", fail_partway)
+        with pytest.raises(SyncError):
+            sync(src, dst)
+        assert list(dst.rglob("*.tmp")) == []
+
+    def test_data_reaches_the_disk_before_the_manifest_is_written(
+        self, src: Path, dst: Path, monkeypatch
+    ) -> None:
+        manifest = _copy_of(src, dst) / MANIFEST_NAME
+        frames = _copy_of(src, dst) / ENTRY / "frames.npy"
+        seen = []
+        monkeypatch.setattr(
+            sync_mod.os,
+            "sync",
+            lambda: seen.append((frames.exists(), manifest.exists())),
+        )
+        sync(src, dst)
+        assert seen == [(True, False)]
+
+    def test_file_gone_from_the_source_stops_the_copy_being_read(
+        self, src: Path, dst: Path
+    ) -> None:
+        sync(src, dst)
+        (src / ENTRY / "centroids.npz").unlink()  # same manifest
+        kept = _copy_of(src, dst) / ENTRY / "centroids.npz"
+        for _ in range(2):
+            with pytest.raises(SyncError, match="no longer in .* by hand"):
+                sync(src, dst)
+            assert not (_copy_of(src, dst) / MANIFEST_NAME).exists()
+            assert kept.exists()
+
+    def test_leftover_tmp_files_in_the_copy_are_not_counted_as_removed(
+        self, src: Path, dst: Path
+    ) -> None:
+        sync(src, dst)
+        copy = _copy_of(src, dst)
+        (copy / ENTRY / "frames.npy.tmp").write_bytes(b"left over")
+        (copy / (MANIFEST_NAME + ".tmp")).write_bytes(b"left over")
+        assert sync(src, dst).copied == 0
+
+    def test_space_is_needed_only_for_the_files_to_copy(
+        self, src: Path, dst: Path, monkeypatch
+    ) -> None:
+        sync(src, dst)
+        frames = src / ENTRY / "frames.npy"
+        frames.write_bytes(b"changed" * 50)
+        free = frames.stat().st_size + sync_mod.RESERVE_BYTES
+        monkeypatch.setattr(sync_mod.shutil, "disk_usage", lambda p: Usage(0, 0, free))
+        assert sync(src, dst).copied == 1
+
     def test_source_manifest_changing_during_the_copy_writes_none(
         self, src: Path, dst: Path, monkeypatch
     ) -> None:
@@ -236,6 +348,7 @@ class TestInterrupted:
             sync(src, dst)
         assert not (_copy_of(src, dst) / MANIFEST_NAME).exists()
 
+    @needs_non_root
     def test_unlistable_source_directory_is_an_error(
         self, src: Path, dst: Path
     ) -> None:
@@ -291,13 +404,104 @@ class TestRefusals:
             sync(src, dst)
         assert list(dst.iterdir()) == []
 
+    @pytest.mark.parametrize("mode", [0o770, 0o707], ids=["group", "world"])
     @pytest.mark.parametrize("level", ["parent", "destination"])
-    def test_directory_others_can_write(self, src: Path, dst: Path, level: str) -> None:
+    def test_directory_others_can_write(
+        self, src: Path, dst: Path, level: str, mode: int
+    ) -> None:
         dst.mkdir(parents=True, mode=0o700)
-        (dst.parent if level == "parent" else dst).chmod(0o770)
-        with pytest.raises(SyncError, match="writable by others"):
+        bad = dst.parent if level == "parent" else dst
+        bad.chmod(mode)
+        with pytest.raises(SyncError, match=f"writable by others.*chmod go-w {bad}"):
             sync(src, dst)
         assert list(dst.iterdir()) == []
+
+    @pytest.mark.parametrize(
+        "damage, reason",
+        [
+            (lambda copy: copy.chmod(0o770), "writable by others.*chmod go-w"),
+            (lambda copy: _replace_with_symlink(copy), "not a directory"),
+        ],
+        ids=["group-writable", "symlink"],
+    )
+    def test_untrusted_version_folder(
+        self, src: Path, dst: Path, damage, reason: str
+    ) -> None:
+        sync(src, dst)
+        damage(_copy_of(src, dst))
+        with pytest.raises(SyncError, match=reason):
+            sync(src, dst)
+
+    def test_symlink_higher_up_the_destination(self, src: Path, tmp_path: Path) -> None:
+        planted = tmp_path / "planted"
+        planted.mkdir(mode=0o700)
+        (tmp_path / "shared").symlink_to(planted)
+        with pytest.raises(SyncError, match="symlink"):
+            sync(src, tmp_path / "shared" / "me" / "sfx_frame_cache")
+        assert list(planted.iterdir()) == []
+
+    def test_parent_swapped_after_its_check_gets_nothing(
+        self, src: Path, dst: Path, monkeypatch
+    ) -> None:
+        real_check = sync_mod._require_private
+        moved = dst.parent.with_name("moved")
+
+        def check_then_swap(info, path):
+            real_check(info, path)
+            if Path(path) == dst.parent and not moved.exists():
+                dst.parent.rename(moved)
+                dst.parent.mkdir(mode=0o700)
+
+        monkeypatch.setattr(sync_mod, "_require_private", check_then_swap)
+        sync(src, dst)
+        assert list(dst.parent.iterdir()) == []
+        _assert_mirrors(src, moved / dst.name)
+
+    def test_destination_swapped_during_the_copy_gets_nothing(
+        self, src: Path, dst: Path, monkeypatch
+    ) -> None:
+        moved = dst.with_name("moved")
+        real_copy = shutil.copyfileobj
+        swapping = threading.Lock()
+
+        def swap_then_copy(*args):
+            with swapping:
+                if not moved.exists():
+                    dst.rename(moved)
+                    dst.mkdir(mode=0o700)
+            real_copy(*args)
+
+        monkeypatch.setattr(sync_mod.shutil, "copyfileobj", swap_then_copy)
+        sync(src, dst)
+        assert list(dst.iterdir()) == []
+        _assert_mirrors(src, moved)
+
+    def test_marker_tmp_left_by_an_interrupted_sync(self, src: Path, dst: Path) -> None:
+        dst.mkdir(parents=True, mode=0o700)
+        (dst / LOCK_NAME).write_bytes(b"")
+        (dst / (MARKER_NAME + ".tmp")).write_bytes(b"{")
+        sync(src, dst)
+        _assert_mirrors(src, dst)
+
+    def test_marker_written_by_another_sync_while_listing(
+        self, src: Path, dst: Path, monkeypatch
+    ) -> None:
+        real_iterdir = Path.iterdir
+        first = []
+
+        def other_sync_writes_then_list(self):
+            if not first and str(self).startswith("/proc/self/fd/"):
+                first.append(True)
+                (self / MARKER_NAME).write_text(
+                    json.dumps({"source": str(src.resolve())})
+                )
+                (self / "0123456789ab").mkdir()
+            return real_iterdir(self)
+
+        monkeypatch.setattr(Path, "iterdir", other_sync_writes_then_list)
+        sync(src, dst)
+        assert first
+        _assert_mirrors(src, dst)
 
     @pytest.mark.parametrize("level", ["parent", "destination"])
     def test_symlinked_directory(

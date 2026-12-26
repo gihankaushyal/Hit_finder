@@ -8,10 +8,11 @@
 # Submitted by the *_all.sh orchestrators, ahead of their fold jobs; run it by
 # hand after rebuilding the cache.
 #
-# Each rebuild of the cache is copied in full into a new folder. Old folders are
-# never deleted: remove them by hand once no job uses them. The copy is private
-# to the user who ran the sync. When the script refuses a directory (other
-# contents or another source), delete that directory by hand.
+# Each rebuild of the cache is copied in full into a new folder. Old folders and
+# cache files are never deleted: remove them by hand once no job uses them. The
+# copy is private to the user who ran the sync. When the script refuses, its
+# message says what to do by hand (e.g. delete a directory that holds other
+# contents, another source, or files that cache.root no longer has).
 #
 # Usage:
 #   sbatch scripts/sync_frame_cache.sh

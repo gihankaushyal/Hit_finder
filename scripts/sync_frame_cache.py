@@ -5,11 +5,14 @@ Copies `cache.root` (the permanent cache) into a folder of `cache.nvme_root`
 named after the manifest, so each build of the cache gets its own folder and the
 sync of a new build leaves what running jobs read alone. Only files whose size or
 modification time differ are copied. The local manifest is removed before files
-are replaced and written back last, so an interrupted copy is never read.
+are replaced and written back last, after the files have reached the disk, so an
+interrupted copy is never read. A copy holding a file that `cache.root` no longer
+has is refused and loses its manifest, so jobs stop reading it.
 
-Old version folders are never deleted: remove them by hand once no job uses
-them. The destination and its parent must be real directories of this user that
-nobody else can write to; the copy is private to this user.
+Cache files and old version folders are never deleted: remove them by hand once
+no job uses them. The destination and its parent must be real directories of this
+user that nobody else can write to, given by a path without symlinks; the copy is
+private to this user.
 
 Usage:
     python -m scripts.sync_frame_cache --config configs/ssl/mae_finetune.yaml
@@ -24,6 +27,7 @@ import json
 import os
 import shutil
 import sys
+from collections.abc import Iterator
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from pathlib import Path
@@ -34,6 +38,7 @@ from src.data.frame_cache import (
     local_cache_root,
     local_copy_dir,
     private_dir_problem,
+    private_dir_remedy,
 )
 from src.utils.config import load_config
 
@@ -73,7 +78,8 @@ def _write_atomic(path: Path, data: bytes) -> None:
 def _require_private(info: os.stat_result, path: Path) -> None:
     problem = private_dir_problem(info)
     if problem:
-        raise SyncError(f"{path} {problem}")
+        remedy = private_dir_remedy(problem, path)
+        raise SyncError(f"{path} {problem}. {remedy} and rerun.")
 
 
 def _check_manifest(src: Path) -> None:
@@ -90,22 +96,29 @@ def _fail(exc: OSError) -> None:
     raise exc
 
 
-def _source_files(src: Path) -> list[Path]:
-    """Relative paths of every cache file, without half-built `.tmp` entries."""
-    files: list[Path] = []
+def _walk_cache(top: Path) -> Iterator[tuple[Path, list[str], list[str]]]:
+    """os.walk over the cache files under `top`, without half-built ones."""
     # without onerror a directory that cannot be listed is silently left out
-    for directory, subdirs, names in os.walk(src, onerror=_fail):
+    for directory, subdirs, names in os.walk(top, onerror=_fail):
         subdirs[:] = sorted(d for d in subdirs if not d.endswith(".tmp"))
-        names = sorted(
+        yield Path(directory), subdirs, sorted(
             n
             for n in names
-            if n != MANIFEST_NAME and not n.startswith(".") and not n.endswith(".tmp")
+            if n != MANIFEST_NAME and not n.startswith(".")
+            # the builder writes the mask through a `.tmp.npy` name
+            and not n.endswith((".tmp", ".tmp.npy"))
         )
+
+
+def _source_files(src: Path) -> list[Path]:
+    """Relative paths of every cache file."""
+    files: list[Path] = []
+    for directory, subdirs, names in _walk_cache(src):
         for name in subdirs + names:
-            path = Path(directory) / name
+            path = directory / name
             if path.is_symlink():
                 raise SyncError(f"{path} is a symlink; only plain files are copied")
-        files.extend((Path(directory) / n).relative_to(src) for n in names)
+        files.extend((directory / n).relative_to(src) for n in names)
     if not files:
         raise SyncError(f"no cache files in {src}")
     return files
@@ -124,8 +137,10 @@ def _check_marker(root: Path, dst: Path, marker: dict) -> None:
     """Refuse a destination holding anything other than a copy of this cache."""
     remedy = f"Delete {dst} by hand and rerun."
     path = root / MARKER_NAME
+    # listed first: a marker written in between is then seen by the test below
+    names = {p.name for p in root.iterdir()}
     if not path.is_file():
-        if any(p.name not in _OWN_FILES for p in root.iterdir()):
+        if names - _OWN_FILES:
             raise SyncError(
                 f"{dst} is not empty and was not made by this script. {remedy}"
             )
@@ -141,20 +156,25 @@ def _check_marker(root: Path, dst: Path, marker: dict) -> None:
 def _copy_one(source: Path, target: Path) -> None:
     target.parent.mkdir(parents=True, exist_ok=True)
     tmp = target.with_name(target.name + ".tmp")
-    with open(source, "rb") as reader:
-        before = os.fstat(reader.fileno())
-        with _new_file(tmp) as writer:
-            shutil.copyfileobj(reader, writer, COPY_CHUNK_BYTES)
-    after = source.stat()
-    if (before.st_ino, before.st_size, before.st_mtime_ns) != (
-        after.st_ino,
-        after.st_size,
-        after.st_mtime_ns,
-    ):
-        raise SyncError(f"{source} changed during the copy; run again")
-    # the source's time from before the copy is what the next sync compares with
-    os.utime(tmp, ns=(before.st_atime_ns, before.st_mtime_ns))
-    os.replace(tmp, target)
+    try:
+        with open(source, "rb") as reader:
+            before = os.fstat(reader.fileno())
+            with _new_file(tmp) as writer:
+                shutil.copyfileobj(reader, writer, COPY_CHUNK_BYTES)
+        after = source.stat()
+        if (before.st_ino, before.st_size, before.st_mtime_ns) != (
+            after.st_ino,
+            after.st_size,
+            after.st_mtime_ns,
+        ):
+            raise SyncError(f"{source} changed during the copy; run again")
+        # the source's time from before the copy is what the next sync compares with
+        os.utime(tmp, ns=(before.st_atime_ns, before.st_mtime_ns))
+        os.replace(tmp, target)
+    except BaseException:
+        # a leftover would count against the space check of the next run
+        tmp.unlink(missing_ok=True)
+        raise
 
 
 def _sync_locked(src: Path, root: Path, dst: Path, marker: dict) -> SyncResult:
@@ -169,8 +189,21 @@ def _sync_locked(src: Path, root: Path, dst: Path, marker: dict) -> SyncResult:
     copy.mkdir(exist_ok=True)
     _require_private(copy.lstat(), shown)
 
-    stale = [r for r in files if not _is_current(src / r, copy / r)]
     local_manifest = copy / MANIFEST_NAME
+    gone = sorted(
+        {(d / n).relative_to(copy) for d, _, names in _walk_cache(copy) for n in names}
+        - set(files)
+    )
+    if gone:
+        # not deleted here: without its manifest the copy is simply not read
+        local_manifest.unlink(missing_ok=True)
+        raise SyncError(
+            f"{shown} has {len(gone)} file(s) that are no longer in {src}, e.g. "
+            f"{gone[0]}. If the cache is being rebuilt, rerun afterwards; otherwise "
+            f"delete {shown} by hand and rerun."
+        )
+
+    stale = [r for r in files if not _is_current(src / r, copy / r)]
     if stale:
         # before anything that can fail: these files must not pass as current
         local_manifest.unlink(missing_ok=True)
@@ -193,8 +226,26 @@ def _sync_locked(src: Path, root: Path, dst: Path, marker: dict) -> SyncResult:
 
     if (src / MANIFEST_NAME).read_bytes() != manifest:
         raise SyncError(f"{src / MANIFEST_NAME} changed during the copy; run again")
+    # the manifest must not reach the disk ahead of the files it vouches for
+    os.sync()
     _write_atomic(local_manifest, manifest)
     return SyncResult(shown, len(stale), need)
+
+
+def _open_destination(dst: Path) -> int:
+    """Create `dst` if needed, inside its checked parent, and return it open."""
+    flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
+    parent = os.open(dst.parent, flags)
+    try:
+        _require_private(os.fstat(parent), dst.parent)
+        try:
+            os.mkdir(dst.name, dir_fd=parent)
+        except FileExistsError:
+            found = os.stat(dst.name, dir_fd=parent, follow_symlinks=False)
+            _require_private(found, dst)
+        return os.open(dst.name, flags, dir_fd=parent)
+    finally:
+        os.close(parent)
 
 
 def sync(src: Path, dst: Path) -> SyncResult:
@@ -207,13 +258,14 @@ def sync(src: Path, dst: Path) -> SyncResult:
     try:
         _check_manifest(src)
         marker = {"source": str(src.resolve())}
-        # the volume is group-writable: check each level before making anything in it
+        # the volume is group-writable: a link higher up would let its owner
+        # choose where the copy lands
+        if os.path.realpath(dst.parent) != os.path.abspath(dst.parent):
+            raise SyncError(f"{dst.parent} goes through a symlink; give the real path")
         dst.parent.mkdir(parents=True, exist_ok=True)
-        _require_private(dst.parent.lstat(), dst.parent)
-        dst.mkdir(exist_ok=True)
         # held open and reached through /proc, so a directory swapped in under
-        # the same name during the copy is never written to
-        fd = os.open(dst, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+        # the same name is never written to
+        fd = _open_destination(dst)
         try:
             _require_private(os.fstat(fd), dst)
             root = Path(f"/proc/self/fd/{fd}")
