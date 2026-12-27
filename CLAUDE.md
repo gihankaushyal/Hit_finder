@@ -230,10 +230,9 @@ sfx-hitfinder/
 │   ├── aggregate_lodo_results.py      # per-fold results.json → summary table; groups runs by (prefix, suffix); --select all; --pool-seeds averages seeds per fold
 │   ├── run_pipeline_debug.py
 │   ├── build_frame_cache.py     # builds the on-disk frame cache (read→assemble→hitfinder→GCN, once per frame)
-│   ├── plan_cache_staging.py    # computes per-fold NVMe staging plan for the frame cache
-│   ├── stage_frame_cache.sh     # copies (cp -r) a fold's cache entries to local NVMe (parallelized via xargs -P 8)
+│   ├── sync_frame_cache.py, sync_frame_cache.sh   # copies the whole frame cache to scg020's local NVMe (cache.nvme_root), one folder per cache version, manifest last; old folders are removed by hand
+│   ├── stage_frame_cache.sh, stage_ssl_data.sh, cleanup_ssl_stage.sh, plan_cache_staging.py   # deprecated (old per-job /tmp tier): they refuse to run
 │   ├── plot_hit_frac.py         # wandb.Api()-based plot of realized vs configured hit_frac
-│   ├── stage_ssl_data.sh, cleanup_ssl_stage.sh   # stage/cleanup CXI files on local NVMe for SSL pretraining
 │   ├── submit_asymmetric_lodo.sh, submit_all_lodo_folds.sh, submit_lodo_parallel.sh, submit_agipd_lodo.sh
 │   ├── submit_asymmetric_lodo_all.sh, submit_asymmetric_lodo_fold.sh
 │   ├── submit_agipd_smoketest.sh, submit_epix_smoketest.sh, submit_resonet_smoketest.sh
@@ -268,6 +267,7 @@ sfx-hitfinder/
 │   ├── test_train_asymmetric_resume.py
 │   ├── test_vote_aggregation.py
 │   ├── test_frame_cache.py      # frame cache manifest staleness + two-tier resolution + bit-exactness gate
+│   ├── test_sync_frame_cache.py # local-NVMe sync: refusals, incremental copy, manifest written last
 │   ├── test_run_naming.py       # run-name patterns + checkpoint collision gate
 │   ├── test_aggregate_lodo_results.py   # aggregator grouping by (prefix, suffix)
 │   ├── test_ssl_dataset.py      # SSLPretrainCXIDataset multi-crop behaviour
@@ -441,14 +441,14 @@ python -u -m src.training.train_ssl_finetune --config configs/ssl/mae_finetune.y
 # Aggregate repeats with: python scripts/aggregate_lodo_results.py --select all [--pool-seeds]
 python -m src.training.train_asymmetric --config configs/supervised/resnet18_asymmetric.yaml --run-name-prefix resnet18-asymmetric-v2 --folds 1 --seed 43
 
-# SSL orchestrators (stage → train → cleanup per fold)
+# SSL orchestrators (one cache-sync job, then all folds in parallel; folds start even if the sync fails and then read NFS)
 bash scripts/submit_ssl_pretrain_all.sh --run-name-prefix mae-vits16-v2
 bash scripts/submit_ssl_finetune_all.sh --run-name-prefix vits16-mae-v2 --pretrain-run-prefix mae-vits16-v2
 
 # Frame cache (Phase 5) — caches read→assemble→hitfinder→GCN so it runs once per frame, not once per epoch
 # opt-in via the `cache:` block in a run config (disabled by default in configs/base.yaml)
 python -m scripts.build_frame_cache --config configs/ssl/mae_pretrain.yaml --cache-root <path>
-sbatch scripts/stage_frame_cache.sh <fold_id>   # plans the fold (plan_cache_staging.py), then copies its entries to local NVMe via xargs -P 8
+sbatch scripts/sync_frame_cache.sh   # updates the local NVMe copy (run after a rebuild); jobs use it when its manifest matches cache.root, else warn and read NFS
 ```
 
 ---

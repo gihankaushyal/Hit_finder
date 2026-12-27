@@ -2,7 +2,7 @@
 
 ## Verification
 - Audit agents mislabelled v1 numbers as `-v2`, and called some statements verified without opening source. Re-run the aggregator yourself and re-check each claim.
-- Claims that turned out wrong when checked: `min_hit_patches` changes the frame score (it is reserved/unused), `preprocess_assembled` still exists (removed in PR #43), cutout is 32x32 (it is 3 holes of 24x24), Eiger4M raw dims (measure: stored (5632, 384), assembled 1687x1687), `stage_frame_cache.sh` takes a plan (it is `sbatch scripts/stage_frame_cache.sh <fold_id>`), `get_hitfinder()` takes no argument (it takes the config dict).
+- Claims that turned out wrong when checked: `min_hit_patches` changes the frame score (it is reserved/unused), `preprocess_assembled` still exists (removed in PR #43), cutout is 32x32 (it is 3 holes of 24x24), Eiger4M raw dims (measure: stored (5632, 384), assembled 1687x1687), `stage_frame_cache.sh` takes a plan (it took a fold id; it is now deprecated, the command is `sbatch scripts/sync_frame_cache.sh`), `get_hitfinder()` takes no argument (it takes the config dict).
 - YAML keys can be dead: `cutout_hole_size: 32` is never read. Say so rather than documenting it as live.
 - Geometry bundled inside Reborn (`jungfrau_8_pad_geometry_list`, `eiger4m_64_pad_geometry_list`) is invisible to the frame-cache staleness hash; local `.geom`/`.json` files are hashed.
 
