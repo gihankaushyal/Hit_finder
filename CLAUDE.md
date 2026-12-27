@@ -6,9 +6,9 @@ Read `session-tail.md` (< 800 bytes, auto-updated by Stop hook) for current stat
 Run `/resume` for a full context briefing — it loads only the 1–2 archive files
 relevant to the current branch (< 2 KB total), not MEMORY.md or PLANNING.md.
 
-Check `phase-05-kanban.md` (< 2 KB) when starting a new task or asking "what's
-next" — it holds items the user has already approved in conversation but that
-haven't been executed yet (open PRs awaiting merge, pending decisions, in-flight
+Check the open items in `phase-05-kanban.md` (`grep '^- \[ \]' phase-05-kanban.md`) when
+starting a new task or asking "what's next" — it holds items the user has already
+approved in conversation but that haven't been executed yet (open PRs awaiting merge, pending decisions, in-flight
 work), so they survive a context reset instead of living only in chat history.
 Add an item here **only** after explicit user approval, never speculatively.
 When Phase 5 closes, archive/delete this file and start `phase-0X-kanban.md`.
@@ -60,12 +60,12 @@ with how to check it, and the phase-boundary audit (constraint 9) compares the t
 
 ## Knowledge Graph
 
-Graph exists at `graphify-out/graph.json` (4178 nodes, 8496 edges, 273 communities — rebuilt 2026-12-23; run `graphify update .` after code changes).
+Graph exists at `graphify-out/graph.json` (run `graphify update .` after code changes).
 
 ```bash
 graphify query "how does the preprocessing pipeline work"
-graphify path "SFXDataset" "build_supervised_model"
-graphify explain "preprocess_assembled"
+graphify path "AsymmetricCXIDataset" "build_supervised_model"
+graphify explain "preprocess_eval_patches"
 graphify update .   # after modifying code — AST-only, no API cost
 ```
 
@@ -145,7 +145,8 @@ The comparison between Track 1 and Track 2 is itself a scientific contribution.
 2. Reborn geometry handler → PADAssembler → assemble multi-panel image (native resolution)
 3. Hitfinder (on-the-fly) → locate Bragg spots; derive hit/non-hit label and centroids
 4. Global Contrast Normalization (GCN) on the full assembled frame: I_gcn = (I - μ) / (σ + ε)
-5. Crop to 224×224 — training: hitfinder-guided crop (Path A: centred on random Bragg peak → label=1; Path B: random crop with 50 px clearance from all peaks → label=0); eval: patch-grid tiling of the full GCN'd frame (stride=224, score aggregated per frame with vote or max)
+5. Crop to 224×224 — training: hitfinder-guided crop (Path A: centred on random Bragg peak → label=1; Path B: random crop with 50 px clearance from all peaks → label=0); eval: patch-grid tiling of the full GCN'd frame (stride=224, score aggregated per frame with vote; `max` is kept for backward compatibility)
+   Opt-in, off by default (`configs/base.yaml`): `positive_jitter` and `crop_within_frame`.
 6. Geometric augmentation (training only): random rot90 → random flip
 7. Local Contrast Normalization (LCN) per crop/patch: I_lcn(x,y) = (I(x,y) - μ_W(x,y)) / sqrt(σ²_W(x,y) + ε), ε=1e-2 (variance-form ε floors the denominator at 0.1 GCN units — prevents noise explosion on low-variance background patches). LCN is masked: gap/padding/edge pixels (geometry-derived valid-pixel mask, eroded 2 px to drop physically double-size panel-edge pixels) are excluded from μ_W/σ_W and zeroed in the output — prevents halo/ringing at panel boundaries. After GCN, invalid pixels are also filled with 0 (= global mean in GCN units).
 8. Cutout augmentation (training only, AFTER LCN): peak-aware random cutout — 3 holes of 24×24, exact 0 in LCN space so they never enter the local statistics; hole positions rejection-sampled to keep an 8 px margin from every hitfinder centroid so Bragg evidence for label=1 is never occluded; a hole is skipped, not force-placed, after 20 failed draws
@@ -165,7 +166,7 @@ The comparison between Track 1 and Track 2 is itself a scientific contribution.
 ```
 sfx-hitfinder/
 ├── CLAUDE.md
-├── MEMORY.md                    # session-start context: current phase, gotchas, next steps
+├── MEMORY.md                    # local project log (gitignored); not read at session start
 ├── PLANNING.md                  # roadmap, open decisions, risks
 ├── SETUP.md                     # manual install steps (Reborn, SLURM modules)
 ├── environment.yml              # conda environment definition
@@ -324,7 +325,7 @@ sfx-hitfinder/
 
 ## Compute Environment — ASU Sol HPC
 
-**Partition:** Dedicated — 8× NVIDIA A100 (80 GB each) | **Scheduler:** SLURM
+**Node:** `scg020`, 8× NVIDIA H100 (partition `general`, QOS `grp_cxfel`) | **Scheduler:** SLURM
 
 ### Environment Setup
 
@@ -340,7 +341,7 @@ source activate sfx-hitfinder
 **Verify CUDA on a compute node before anything else:**
 
 ```bash
-srun --partition=<your-partition> --gpus=1 --pty bash
+srun -p general -q grp_cxfel --gres=gpu:h100:1 --nodelist=scg020 -t 00:10:00 --pty bash
 python -c "import torch; print(torch.cuda.is_available()); print(torch.version.cuda)"
 ```
 
@@ -365,7 +366,7 @@ Key parameters (do not change without testing):
 - Assembled images (unlabeled SSL data): `.img` — ADSC/MAR format, read via `fabio`; **already assembled, skip Reborn geometry step**
 - Geometry files: Reborn-compatible, co-located with or referenced from image files
 - Labels: embedded in CXI files at `entry_1/labels/hit` (Resonet format); derived on-the-fly by hitfinder for asymmetric pipeline
-- Train/val/test splits: plaintext `.txt` files listing absolute file paths, one per line
+- Train/val/test splits: JSON files per fold, under `checkpoints/*_splits/`
 
 ### Detector Types and Expected Image Dimensions (pre-assembly)
 
@@ -378,7 +379,7 @@ Key parameters (do not change without testing):
 
 AGIPD assembles to 1273×1273. Shapes measured 2026-10-22 from the production CXI files and the Reborn loaders in `src/preprocessing/geometry.py`.
 
-Post-assembly and post-crop: all images are 224 × 224 × 1 (single channel).
+Assembled frames keep native resolution; model inputs after crop are 224 × 224 × 1 (single channel).
 
 **Confirmed preprocessing parameters:** `lcn_window=9` (Phase 3 ablation: window=31 causes panel-edge ringing artifacts; 3/9/15 equivalent on non-hit frames; 9 is the smallest safe choice); `lcn_eps=1e-2` in variance form `sqrt(σ²_W + ε)` (Phase 4 ablation, 2026-08-17: std-form ε=1e-6 amplified readout noise to unit variance on background-only patches — salt-and-pepper static on JUNGFRAU non-hits; 1e-2 suppresses it while preserving Bragg peak amplitude); `EDGE_EROSION_PX=2` valid-pixel mask erosion (Phase 4, 2026-08-17: masked LCN via normalized convolution excludes gap/padding pixels from local stats — fixes gap-boundary halos; measured JF panel-edge pixels ~33% brighter than interior, so the mask is eroded 2 px).
 
@@ -402,7 +403,7 @@ def __getitem__(self, idx):
 conda env create -f environment.yml -n sfx-hitfinder
 python -c "import torch, h5py, reborn, timm, fabio; print('imports OK')"
 
-# Tests (conftest.py adds src/ to sys.path automatically — no PYTHONPATH needed)
+# Tests (conftest.py adds the project root to sys.path — no PYTHONPATH needed)
 pytest tests/ -v                                                                      # full suite
 pytest tests/test_normalize.py -v                                                     # single module
 pytest tests/test_normalize.py::TestNormalizationOrder -v                             # single test class
@@ -423,7 +424,8 @@ squeue -u $USER
 
 # Training — asymmetric pipeline (THE primary Track 1 training path; train_supervised.py is shared utilities only)
 source .secrets/wandb.env
-python -m src.training.train_asymmetric --config configs/supervised/resnet18_resonet.yaml
+python -m src.training.train_asymmetric --config configs/supervised/resnet18_asymmetric.yaml \
+    --run-name-prefix resnet18-asymmetric-v2 --tags supervised,resnet18,asymmetric-pipeline
 
 # Training — SSL/MAE (Track 2). --run-name-prefix is REQUIRED and versioned (see src/training/run_naming.py);
 # an existing checkpoint under the resolved name needs --resume-training or --override-training.
@@ -477,7 +479,7 @@ the session transcript). Before running any training pipeline, load it:
 
 ```bash
 source .secrets/wandb.env          # exports WANDB_API_KEY
-python src/training/train_supervised.py --config configs/supervised/resnet18.yaml
+python -m src.training.train_asymmetric --config configs/supervised/resnet18_asymmetric.yaml --run-name-prefix <prefix>
 ```
 
 The same applies to SLURM: `source .secrets/wandb.env` inside the sbatch job script
