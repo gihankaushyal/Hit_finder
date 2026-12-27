@@ -98,6 +98,7 @@ recursive search over the repo root times out.
 |------|-------|
 | Training logs | `logs/*.out`, `logs/*.err` (newest: `ls -1t logs/*.err | head`) |
 | Checkpoints | `checkpoints/<run>/best.pt` |
+| Frame cache | `/data/bioxfel/user/gihan/Hit_finder_cache` (NFS, source of truth); local copy at `cache.nvme_root` on `scg020` |
 | Data (meant to be symlinks) | `data/raw/`, `data/processed/`, `data/splits/`, `data/synthetic/` — empty directories in this checkout as of 2026-10-29; production CXI files are read from `/data/bioxfel/user/gihan/Resonet/production/` |
 | Detector geometry | `src/preprocessing/geometry.py` loaders; local files in `src/preprocessing/data/` (agipd, epix10k, eiger_resonet) — Eiger4M/Jungfrau use Reborn's bundled loaders |
 | Configs | `configs/base.yaml`, `configs/supervised/`, `configs/ssl/` |
@@ -355,6 +356,8 @@ Key parameters (do not change without testing):
 - Partition: `general`, QOS: `grp_cxfel`, GRES: `gpu:h100:1`, node: `scg020`
 - Activation: `source activate sfx-hitfinder` (after `module load mamba/latest`)
 - Always `source .secrets/wandb.env` before the training command
+- Each job gets a private `/tmp`, removed when it ends: never stage data there for another job. Persistent local NVMe on `scg020` is `/mnt/local` (purge policy not confirmed).
+- Submit from a fresh shell, not from inside a Claude Code session: the session environment leaks into the job. Claude prepares the command; the user submits it.
 
 ---
 
@@ -412,6 +415,7 @@ pytest tests/test_normalize.py::TestNormalizationOrder -v                       
 black src/ tests/
 
 # Lint and type check — report-only (config in pyproject.toml); findings never fail CI
+# not in the conda env: if not found, use ~/.venvs/sfx-lint/bin/{ruff,mypy}
 ruff check .
 mypy
 
@@ -421,6 +425,9 @@ pip install -r requirements-ci.txt
 # SLURM
 sbatch scripts/submit_ssl_pretrain.sh 1 mae-vits16-v2
 squeue -u $USER
+
+# `gh pr edit` fails here (Projects classic): edit a PR body through the API instead
+gh api -X PATCH repos/gihankaushyal/Hit_finder/pulls/<n> -F body=@<file>
 
 # Training — asymmetric pipeline (THE primary Track 1 training path; train_supervised.py is shared utilities only)
 source .secrets/wandb.env
