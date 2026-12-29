@@ -35,6 +35,9 @@
 #                 A requeued job keeps its SLURM_JOB_ID, and the training entry point
 #                 applies --override-training only once per job id (override_applied.json),
 #                 so a requeue never deletes its own progress.
+#   TRAIN_SEED    Pretraining seed (default: the config's seed, 42). Names the run
+#                 ...-seed<S>, so it gets its own checkpoint directory and W&B run, e.g.
+#                 sbatch --export=ALL,TRAIN_SEED=43 scripts/submit_ssl_pretrain.sh 1 mae-vits16-v2
 #
 # See also:
 #   scripts/submit_ssl_pretrain_all.sh   multi-fold submission after an NVMe cache sync
@@ -69,6 +72,14 @@ RUN_NAME_PREFIX="${2:?run_name_prefix required, e.g. mae-vits16-v2}"
 EPOCHS="${3:-}"   # optional; omit for full 400-epoch run
 RESUME_FLAG="${RESUME_FLAG:---resume-training}"
 
+SEED_ARGS=()
+if [[ -n "${TRAIN_SEED:-}" ]]; then
+    # Same range as apply_seed_override (numpy seeds are < 2**32); the length guard keeps bash
+    # arithmetic from overflowing on absurd input.
+    [[ "${TRAIN_SEED}" =~ ^[0-9]{1,10}$ ]] && (( 10#${TRAIN_SEED} < 4294967296 )) || { echo "Error: TRAIN_SEED must be an integer in [0, 4294967296), got '${TRAIN_SEED}'." >&2; exit 1; }
+    SEED_ARGS=(--seed "${TRAIN_SEED}")
+fi
+
 NVME_ARGS=()
 if [[ -n "${CACHE_NVME:-}" ]]; then
     NVME_ARGS=(--cache-nvme "${CACHE_NVME}")
@@ -90,4 +101,5 @@ fi
     --run-name-prefix "${RUN_NAME_PREFIX}" \
     "${RESUME_FLAG}" \
     "${NVME_ARGS[@]}" \
+    "${SEED_ARGS[@]}" \
     ${EPOCHS_ARG}

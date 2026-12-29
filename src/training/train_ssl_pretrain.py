@@ -12,9 +12,12 @@ Run naming convention (--run-name-prefix, REQUIRED, no default):
     last.pt and the epoch*.pt snapshots, then restart; the old W&B run is kept and
     tagged 'overridden', the restart logs to <run_name>-o<N>).
 
+--seed S overrides the config's seed (default 42) and names the run ...-seed<S>, so
+repeats at other seeds get their own checkpoint directory and W&B run.
+
 Usage:
     python -m src.training.train_ssl_pretrain --config configs/ssl/mae_pretrain.yaml \
-        --fold 1 --run-name-prefix mae-vits16-v2
+        --fold 1 --run-name-prefix mae-vits16-v2 [--seed 43]
 """
 
 from __future__ import annotations
@@ -45,7 +48,7 @@ from src.training.run_naming import (
 )
 from src.training.train_supervised import _set_seeds
 from src.training.wandb_identity import override_hook_from_cfg, wandb_id_for_training
-from src.utils.config import load_config
+from src.utils.config import apply_seed_override, load_config, seed_arg
 
 CHECKPOINT_DIR_DEFAULT = "checkpoints"
 PRETRAIN_CHECKPOINT_NAME = "last.pt"
@@ -284,6 +287,13 @@ def main() -> None:
         help="Override training.epochs from config (e.g. 100 for a smoke run).",
     )
     p.add_argument(
+        "--seed",
+        type=seed_arg,
+        default=None,
+        help="Override the config's top-level seed (run name suffix -seed<S>; seeds initialisation, "
+        "shuffling, masking and crop sampling). The session split does not depend on the seed.",
+    )
+    p.add_argument(
         "--stage-dir",
         default=None,
         metavar="DIR",
@@ -313,6 +323,9 @@ def main() -> None:
     args = p.parse_args()
 
     cfg = load_config(args.config)
+    # Before the checkpoint gate: it names the run (and, with --override-training, the
+    # directory it deletes) from cfg["seed"].
+    apply_seed_override(cfg, args.seed)
     if args.epochs is not None:
         cfg["training"]["epochs"] = args.epochs
     run_name = prepare_pretrain_run(
