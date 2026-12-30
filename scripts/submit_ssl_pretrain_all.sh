@@ -25,10 +25,14 @@
 #   --run-name-prefix <prefix>   Required. mae-<backbone>-v<N>, e.g. mae-vits16-v2.
 #   --folds <1 2 3 4>            Space-separated fold IDs to run (default: 1 2 3 4).
 #   --epochs <N>                 Optional epoch count override, passed to every fold.
+#   --seed <S>                   Pretraining seed for every fold (default: the config's, 42).
+#                                Names the runs <prefix>-fold<N>-seed<S>, and the checkpoint
+#                                prompt below looks at that seed's directory.
 #   -h, --help                   Show this help message and exit.
 #
 # Examples:
 #   bash scripts/submit_ssl_pretrain_all.sh --run-name-prefix mae-vits16-v2
+#   bash scripts/submit_ssl_pretrain_all.sh --run-name-prefix mae-vits16-v2 --seed 43
 #   bash scripts/submit_ssl_pretrain_all.sh --run-name-prefix mae-vits16-v2 --folds 3 4
 #   bash scripts/submit_ssl_pretrain_all.sh --run-name-prefix mae-vits16-v2 --epochs 100
 #
@@ -45,6 +49,7 @@ usage() {
 FOLDS=(1 2 3 4)
 EPOCHS=""
 RUN_NAME_PREFIX=""
+SEED_OVERRIDE=""
 
 while [[ $# -gt 0 ]]; do
     case "$1" in
@@ -52,6 +57,7 @@ while [[ $# -gt 0 ]]; do
         --run-name-prefix) shift; RUN_NAME_PREFIX="${1:?--run-name-prefix requires a value}"; shift ;;
         --folds) shift; FOLDS=(); while [[ $# -gt 0 && "$1" =~ ^[1-4]$ ]]; do FOLDS+=("$1"); shift; done ;;
         --epochs) shift; EPOCHS="${1:?--epochs requires a value}"; shift ;;
+        --seed) shift; SEED_OVERRIDE="${1:?--seed requires a value}"; shift ;;
         *) echo "Error: unknown option '$1'" >&2; echo "Run '$0 --help' for usage." >&2; exit 1 ;;
     esac
 done
@@ -79,6 +85,19 @@ for fold in "${FOLDS[@]}"; do
     fi
 done
 
+# TRAIN_SEED belongs to the single-fold script. sbatch --export=ALL would hand it to every fold
+# job below, while the prompt here only looks at one seed's checkpoints: use --seed instead.
+if [[ -v TRAIN_SEED ]]; then
+    echo "Error: TRAIN_SEED is set (${TRAIN_SEED:-empty}); this orchestrator takes --seed instead. Unset it." >&2
+    exit 1
+fi
+
+if [[ -n "${SEED_OVERRIDE}" ]]; then
+    # Same range as apply_seed_override (numpy seeds are < 2**32); the length guard keeps bash
+    # arithmetic from overflowing on absurd input.
+    [[ "${SEED_OVERRIDE}" =~ ^[0-9]{1,10}$ ]] && (( 10#${SEED_OVERRIDE} < 4294967296 )) || { echo "Error: --seed must be an integer in [0, 4294967296), got '${SEED_OVERRIDE}'." >&2; exit 1; }
+fi
+
 CONFIG="configs/ssl/mae_pretrain.yaml"
 # seed lives in base.yaml and may be overridden in the model config (load_config()
 # deep-merges base.yaml with model values winning) — check the model file first.
@@ -88,6 +107,14 @@ if [[ ! "${SEED}" =~ ^[0-9]+$ ]]; then
     echo "Error: could not read a top-level integer 'seed:' from ${CONFIG} or configs/base.yaml." >&2
     echo "Run this script from the repository root." >&2
     exit 1
+fi
+
+# --seed wins over the config. 10# drops leading zeros, so the directory name matches the int
+# python prints in the run name.
+EXPORT_SEED=""
+if [[ -n "${SEED_OVERRIDE}" ]]; then
+    SEED=$(( 10#${SEED_OVERRIDE} ))
+    EXPORT_SEED=",TRAIN_SEED=${SEED}"
 fi
 
 mkdir -p logs
@@ -123,9 +150,9 @@ for fold in "${FOLDS[@]}"; do
     RESUME_FLAG="${RESUME_FLAGS[${fold}]}"
 
     JID=$(sbatch --parsable --dependency=afterany:"${SYNC_JID}" \
-        --export=ALL,RESUME_FLAG="${RESUME_FLAG}" \
+        --export=ALL,RESUME_FLAG="${RESUME_FLAG}${EXPORT_SEED}" \
         scripts/submit_ssl_pretrain.sh "${fold}" "${RUN_NAME_PREFIX}" "${EPOCHS}")
-    echo "Pretrain fold ${fold}: ${JID} (after ${SYNC_JID})"
+    echo "Pretrain fold ${fold}: ${JID} (after ${SYNC_JID}, seed ${SEED})"
 done
 
 echo ""

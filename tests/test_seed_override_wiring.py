@@ -65,6 +65,135 @@ def test_finetune_without_the_flag_still_hits_the_seed_42_gate(tmp_path, monkeyp
     assert seen == []
 
 
+def _pretrain(tmp_path, monkeypatch, extra_argv):
+    from src.training import train_ssl_pretrain as tp
+
+    cfg = {
+        "seed": 42,
+        "wandb": {"project": "p"},
+        "checkpoint_dir": str(tmp_path / "checkpoints"),
+        "training": {"epochs": 1},
+        "lodo": {"detector_dirs": {}},
+    }
+    seen = []
+    monkeypatch.setattr(tp, "load_config", lambda path: cfg)
+    monkeypatch.setattr(tp, "frame_cache_from_cfg", lambda c: None)
+    monkeypatch.setattr(tp, "build_sessions", lambda lodo: ([], {}))
+    monkeypatch.setattr("src.evaluation.benchmark.build_lodo_folds", lambda: [FOLD])
+    monkeypatch.setattr(
+        tp,
+        "run_pretrain",
+        lambda c, smap, ids, run_name, device, resume, **k: seen.append(
+            (c["seed"], run_name)
+        )
+        or {},
+    )
+    argv = [
+        "x",
+        "--config",
+        "c.yaml",
+        "--fold",
+        "1",
+        "--run-name-prefix",
+        "mae-vits16-v2",
+    ]
+    argv += ["--device", "cpu", *extra_argv]
+    monkeypatch.setattr(sys, "argv", argv)
+    return tp, seen
+
+
+def _plant_pretrain_run(tmp_path, run_name):
+    d = tmp_path / "checkpoints" / run_name
+    d.mkdir(parents=True)
+    (d / "last.pt").write_bytes(b"seed 42")
+    return d / "last.pt"
+
+
+def test_pretrain_seed_flag_names_the_run_and_clears_the_gate(tmp_path, monkeypatch):
+    _plant_pretrain_run(tmp_path, "mae-vits16-v2-fold1-seed42")
+    tp, seen = _pretrain(tmp_path, monkeypatch, ["--seed", "43"])
+    tp.main()
+    assert seen == [(43, "mae-vits16-v2-fold1-seed43")]
+
+
+def test_pretrain_without_the_flag_still_hits_the_seed_42_gate(tmp_path, monkeypatch):
+    _plant_pretrain_run(tmp_path, "mae-vits16-v2-fold1-seed42")
+    tp, seen = _pretrain(tmp_path, monkeypatch, [])
+    with pytest.raises(SystemExit, match="seed42"):  # collision gate
+        tp.main()
+    assert seen == []
+
+
+def test_pretrain_override_with_a_seed_leaves_the_seed_42_checkpoint_alone(
+    tmp_path, monkeypatch
+):
+    """--override-training deletes the checkpoint of the resolved run name: it must be seed 43's."""
+    planted = _plant_pretrain_run(tmp_path, "mae-vits16-v2-fold1-seed42")
+    tp, seen = _pretrain(tmp_path, monkeypatch, ["--seed", "43", "--override-training"])
+    tp.main()
+    assert planted.read_bytes() == b"seed 42"
+    assert seen == [(43, "mae-vits16-v2-fold1-seed43")]
+
+
+def test_pretrain_override_with_a_seed_deletes_that_seeds_checkpoint(
+    tmp_path, monkeypatch
+):
+    """The override acts on the seed-43 run it names, and only on it."""
+    tagged = []
+    monkeypatch.setenv("SLURM_JOB_ID", "123")
+    monkeypatch.delenv("SLURM_RESTART_COUNT", raising=False)
+    # The override tags the old W&B run; keep the test off the network.
+    monkeypatch.setattr(
+        "src.training.wandb_identity.tag_overridden",
+        lambda project, entity, run_id: tagged.append(run_id) or True,
+    )
+    keep = _plant_pretrain_run(tmp_path, "mae-vits16-v2-fold1-seed42")
+    gone = _plant_pretrain_run(tmp_path, "mae-vits16-v2-fold1-seed43")
+    tp, seen = _pretrain(tmp_path, monkeypatch, ["--seed", "43", "--override-training"])
+    tp.main()
+    assert keep.read_bytes() == b"seed 42"
+    assert not gone.exists()
+    assert seen == [(43, "mae-vits16-v2-fold1-seed43")]
+
+
+@pytest.mark.parametrize("seed", [0, 4294967295])
+def test_pretrain_boundary_seeds_name_the_run(tmp_path, monkeypatch, seed):
+    """Seed 0 is falsy: a truthiness check would silently fall back to 42."""
+    tp, seen = _pretrain(tmp_path, monkeypatch, ["--seed", str(seed)])
+    tp.main()
+    assert seen == [(seed, f"mae-vits16-v2-fold1-seed{seed}")]
+
+
+def test_run_pretrain_hands_the_run_seed_to_the_rng_and_the_loader(monkeypatch):
+    """The overridden cfg["seed"] must reach the global RNGs and the crop loader."""
+    from src.training import train_ssl_pretrain as tp
+
+    class _Stop(Exception):
+        pass
+
+    got = {}
+    monkeypatch.setattr(tp, "verify_cache_or_raise", lambda cache, cfg: None)
+    monkeypatch.setattr(tp, "_set_seeds", lambda s: got.update(set_seeds=s))
+
+    def fake_loader(**kw):
+        got["loader_seed"] = kw["seed"]
+        raise _Stop
+
+    monkeypatch.setattr(tp, "ssl_crop_loader", fake_loader)
+    cfg = {"seed": 43, "ssl": {}, "training": {"batch_size": 1}}
+    with pytest.raises(_Stop):
+        tp.run_pretrain(cfg, {}, [], "mae-vits16-v2-fold1-seed43", "cpu")
+    assert got == {"set_seeds": 43, "loader_seed": 43}
+
+
+@pytest.mark.parametrize("bad", ["-1", "4294967296", "x"])
+def test_pretrain_rejects_an_out_of_range_seed(tmp_path, monkeypatch, bad):
+    tp, seen = _pretrain(tmp_path, monkeypatch, ["--seed", bad])
+    with pytest.raises(SystemExit):
+        tp.main()
+    assert seen == []
+
+
 def _asymmetric(tmp_path, monkeypatch):
     from src.training import train_asymmetric as ta
 

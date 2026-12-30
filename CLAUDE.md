@@ -449,6 +449,9 @@ python -u -m src.training.train_ssl_finetune --config configs/ssl/mae_finetune.y
 # the W&B run id only when it restores a checkpoint (an empty run dir gets a fresh id <run>-oN); --override-training always starts a fresh id.
 # Aggregate repeats with: python scripts/aggregate_lodo_results.py --select all [--pool-seeds]
 python -m src.training.train_asymmetric --config configs/supervised/resnet18_asymmetric.yaml --run-name-prefix resnet18-asymmetric-v2 --folds 1 --seed 43
+# MAE pretraining takes the same --seed (run name ...-seed<S>); the orchestrator passes it to every fold. Fine-tune still finds its pretrain
+# checkpoint by the config seed 42, so a seed-43 encoder needs --pretrain-checkpoint by hand.
+bash scripts/submit_ssl_pretrain_all.sh --run-name-prefix mae-vits16-v2 --seed 43   # single fold: sbatch --export=ALL,TRAIN_SEED=43 scripts/submit_ssl_pretrain.sh <fold> <prefix>
 
 # SSL orchestrators (one cache-sync job, then all folds in parallel; folds start even if the sync fails and then read NFS)
 bash scripts/submit_ssl_pretrain_all.sh --run-name-prefix mae-vits16-v2

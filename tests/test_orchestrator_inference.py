@@ -411,11 +411,13 @@ def job_sandbox(sandbox):
         "submit_ssl_pretrain.sh",
         "sync_frame_cache.sh",
     ):
-        # submit_ssl_pretrain.sh names the env's python by path; the stub cannot shadow that
+        # Other scripts name the env's python by path; the stub cannot shadow that
         text = (SCRIPTS / script).read_text()
         (work / "scripts" / script).write_text(
             re.sub(r"(?m)^/\S+/bin/python ", "python ", text)
         )
+    # submit_ssl_pretrain.sh runs "${SFX_PYTHON_BIN}" (defaults to the env's python by path)
+    env = {**env, "SFX_PYTHON_BIN": str(bin_dir / "python")}
     return work, env, stub
 
 
