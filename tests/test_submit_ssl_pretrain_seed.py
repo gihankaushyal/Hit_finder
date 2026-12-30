@@ -132,10 +132,20 @@ def test_empty_train_seed_in_the_environment_is_refused(sandbox):
     assert not sandbox[2].exists()
 
 
-@pytest.mark.parametrize("bad", ["abc", "-1", "4294967296", "", "99999999999999999999"])
+@pytest.mark.parametrize("bad", ["abc", "-1", "4294967296", "99999999999999999999"])
 def test_bad_seed_is_refused_before_anything_is_submitted(sandbox, bad):
-    result = _run_all(sandbox, ["--seed", bad])
+    result = _run_all(sandbox, ["--folds", "1", "--seed", bad])
     assert result.returncode != 0
+    assert (
+        "--seed must be an integer" in result.stderr
+    )  # the validator, not another failure
+    assert not sandbox[2].exists()
+
+
+def test_empty_seed_value_is_refused_before_anything_is_submitted(sandbox):
+    result = _run_all(sandbox, ["--folds", "1", "--seed", ""])
+    assert result.returncode != 0
+    assert "--seed requires a value" in result.stderr
     assert not sandbox[2].exists()
 
 
