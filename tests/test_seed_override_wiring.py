@@ -135,6 +135,57 @@ def test_pretrain_override_with_a_seed_leaves_the_seed_42_checkpoint_alone(
     assert seen == [(43, "mae-vits16-v2-fold1-seed43")]
 
 
+def test_pretrain_override_with_a_seed_deletes_that_seeds_checkpoint(
+    tmp_path, monkeypatch
+):
+    """The override acts on the seed-43 run it names, and only on it."""
+    tagged = []
+    monkeypatch.setenv("SLURM_JOB_ID", "123")
+    monkeypatch.delenv("SLURM_RESTART_COUNT", raising=False)
+    # The override tags the old W&B run; keep the test off the network.
+    monkeypatch.setattr(
+        "src.training.wandb_identity.tag_overridden",
+        lambda project, entity, run_id: tagged.append(run_id) or True,
+    )
+    keep = _plant_pretrain_run(tmp_path, "mae-vits16-v2-fold1-seed42")
+    gone = _plant_pretrain_run(tmp_path, "mae-vits16-v2-fold1-seed43")
+    tp, seen = _pretrain(tmp_path, monkeypatch, ["--seed", "43", "--override-training"])
+    tp.main()
+    assert keep.read_bytes() == b"seed 42"
+    assert not gone.exists()
+    assert seen == [(43, "mae-vits16-v2-fold1-seed43")]
+
+
+@pytest.mark.parametrize("seed", [0, 4294967295])
+def test_pretrain_boundary_seeds_name_the_run(tmp_path, monkeypatch, seed):
+    """Seed 0 is falsy: a truthiness check would silently fall back to 42."""
+    tp, seen = _pretrain(tmp_path, monkeypatch, ["--seed", str(seed)])
+    tp.main()
+    assert seen == [(seed, f"mae-vits16-v2-fold1-seed{seed}")]
+
+
+def test_run_pretrain_hands_the_run_seed_to_the_rng_and_the_loader(monkeypatch):
+    """The overridden cfg["seed"] must reach the global RNGs and the crop loader."""
+    from src.training import train_ssl_pretrain as tp
+
+    class _Stop(Exception):
+        pass
+
+    got = {}
+    monkeypatch.setattr(tp, "verify_cache_or_raise", lambda cache, cfg: None)
+    monkeypatch.setattr(tp, "_set_seeds", lambda s: got.update(set_seeds=s))
+
+    def fake_loader(**kw):
+        got["loader_seed"] = kw["seed"]
+        raise _Stop
+
+    monkeypatch.setattr(tp, "ssl_crop_loader", fake_loader)
+    cfg = {"seed": 43, "ssl": {}, "training": {"batch_size": 1}}
+    with pytest.raises(_Stop):
+        tp.run_pretrain(cfg, {}, [], "mae-vits16-v2-fold1-seed43", "cpu")
+    assert got == {"set_seeds": 43, "loader_seed": 43}
+
+
 @pytest.mark.parametrize("bad", ["-1", "4294967296", "x"])
 def test_pretrain_rejects_an_out_of_range_seed(tmp_path, monkeypatch, bad):
     tp, seen = _pretrain(tmp_path, monkeypatch, ["--seed", bad])

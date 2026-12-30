@@ -87,8 +87,8 @@ done
 
 # TRAIN_SEED belongs to the single-fold script. sbatch --export=ALL would hand it to every fold
 # job below, while the prompt here only looks at one seed's checkpoints: use --seed instead.
-if [[ -n "${TRAIN_SEED:-}" ]]; then
-    echo "Error: TRAIN_SEED is set (${TRAIN_SEED}); this orchestrator takes --seed instead. Unset it." >&2
+if [[ -v TRAIN_SEED ]]; then
+    echo "Error: TRAIN_SEED is set (${TRAIN_SEED:-empty}); this orchestrator takes --seed instead. Unset it." >&2
     exit 1
 fi
 

@@ -65,8 +65,9 @@ def test_seed_reaches_every_fold_job(sandbox):
     assert result.returncode == 0, result.stderr
     calls = _fold_calls(sandbox[2])
     assert len(calls) == 2
+    # One comma-joined --export argument: a space or a second --export would drop a variable.
     assert all(
-        "TRAIN_SEED=43" in c and "RESUME_FLAG=--resume-training" in c for c in calls
+        "--export=ALL,RESUME_FLAG=--resume-training,TRAIN_SEED=43 " in c for c in calls
     )
     assert "seed 43" in result.stdout.lower()
 
@@ -99,7 +100,24 @@ def test_leading_zeros_name_the_same_seed_python_uses(sandbox):
     _plant(sandbox[0], 43)
     result = _run_all(sandbox, ["--folds", "1", "--seed", "043"], stdin="resume\n")
     assert result.returncode == 0, result.stderr
+    assert (
+        f"checkpoints/{PREFIX}-fold1-seed43/last.pt" in result.stdout
+    )  # asked about seed43
     assert "TRAIN_SEED=43" in _fold_calls(sandbox[2])[0]
+
+
+@pytest.mark.parametrize("seed", ["0", "4294967295"])
+def test_boundary_seeds_are_accepted(sandbox, seed):
+    """Seed 0 must not fall back to the config's 42 through a truthiness check."""
+    result = _run_all(sandbox, ["--folds", "1", "--seed", seed])
+    assert result.returncode == 0, result.stderr
+    assert f"TRAIN_SEED={seed} " in _fold_calls(sandbox[2])[0]
+
+
+def test_empty_train_seed_in_the_environment_is_refused(sandbox):
+    result = _run_all(sandbox, ["--folds", "1"], env_extra={"TRAIN_SEED": ""})
+    assert result.returncode != 0
+    assert not sandbox[2].exists()
 
 
 @pytest.mark.parametrize("bad", ["abc", "-1", "4294967296", "", "99999999999999999999"])
@@ -125,37 +143,94 @@ def test_help_documents_the_flag():
 # --- the single-fold script ------------------------------------------------------------
 
 
-def _run_single(tmp_path, train_seed):
-    """Run the single-fold script from a directory with no `.secrets/`.
+@pytest.fixture
+def single(tmp_path):
+    """Run the single-fold script against a stub interpreter and read back its argv.
 
-    The script's `source .secrets/wandb.env` then fails before it reaches python, so this can
-    never start a real training run, whatever the seed handling does.
+    PYTHON_BIN points at a stub that records its arguments, so the script's last hop (env var to
+    python argv) is exercised for real and no training can start. `module` and `source activate`
+    are stubbed on PATH, and `.secrets/wandb.env` is an empty placeholder in the temp directory.
+    The directory has no `src/` either, so even a script that ignored PYTHON_BIN would fail at once.
     """
-    assert not (tmp_path / ".secrets").exists()
-    env = {**os.environ, "TRAIN_SEED": train_seed}
-    return subprocess.run(
-        ["bash", str(SINGLE), "1", PREFIX],
-        cwd=tmp_path,
-        env=env,
-        capture_output=True,
-        text=True,
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    argv_log = tmp_path / "python_argv.txt"
+    stub = bin_dir / "python"
+    stub.write_text(f'#!/bin/bash\nprintf "%s\\n" "$@" > "{argv_log}"\n')
+    stub.chmod(0o755)
+    for name in ("module", "activate"):
+        (bin_dir / name).write_text("#!/bin/bash\n:\n")
+        (bin_dir / name).chmod(0o755)
+    (tmp_path / ".secrets").mkdir()
+    (tmp_path / ".secrets" / "wandb.env").write_text("# placeholder\n")
+
+    def run(env_extra=None, args=("1", PREFIX)):
+        # An exported `module` shell function would shadow the stub on PATH.
+        env = {
+            k: v
+            for k, v in os.environ.items()
+            if k not in ("TRAIN_SEED", "CACHE_NVME", "RESUME_FLAG")
+            and not k.startswith("BASH_FUNC_module")
+        }
+        env["PATH"] = f"{bin_dir}:{env['PATH']}"
+        env["PYTHON_BIN"] = str(stub)
+        env.update(env_extra or {})
+        result = subprocess.run(
+            ["bash", str(SINGLE), *args],
+            cwd=tmp_path,
+            env=env,
+            capture_output=True,
+            text=True,
+        )
+        argv = argv_log.read_text().splitlines() if argv_log.exists() else None
+        return result, argv
+
+    return run
+
+
+def _pair(argv, flag):
+    """The value following `flag` in argv, or None when the flag is absent."""
+    return argv[argv.index(flag) + 1] if flag in argv else None
+
+
+@pytest.mark.parametrize("seed", ["43", "0", "4294967295"])
+def test_single_fold_script_passes_the_seed_to_python(single, seed):
+    result, argv = single({"TRAIN_SEED": seed})
+    assert result.returncode == 0, result.stderr
+    assert _pair(argv, "--seed") == seed
+    assert _pair(argv, "--fold") == "1"
+    assert _pair(argv, "--run-name-prefix") == PREFIX
+
+
+def test_single_fold_script_without_a_seed_passes_none(single):
+    result, argv = single()
+    assert result.returncode == 0, result.stderr
+    assert "--seed" not in argv
+
+
+def test_single_fold_seed_coexists_with_the_other_options(single):
+    result, argv = single(
+        {"TRAIN_SEED": "43", "CACHE_NVME": "/nvme/cache"}, args=("2", PREFIX, "7")
     )
+    assert result.returncode == 0, result.stderr
+    assert _pair(argv, "--seed") == "43"
+    assert _pair(argv, "--cache-nvme") == "/nvme/cache"
+    assert _pair(argv, "--epochs") == "7"
+    assert _pair(argv, "--fold") == "2"
 
 
-@pytest.mark.parametrize("bad", ["abc", "-1", "4294967296", "99999999999999999999"])
-def test_single_fold_script_refuses_a_bad_train_seed(tmp_path, bad):
-    result = _run_single(tmp_path, bad)
+@pytest.mark.parametrize(
+    "bad", ["abc", "-1", "4294967296", "99999999999999999999", "", " 43"]
+)
+def test_single_fold_script_refuses_a_bad_train_seed(single, bad):
+    """An empty value is refused too: read as "no seed" it would quietly run seed 42."""
+    result, argv = single({"TRAIN_SEED": bad})
     assert result.returncode != 0
     assert "TRAIN_SEED must be an integer" in result.stderr
+    assert argv is None  # python was never reached
 
 
-def test_single_fold_script_accepts_a_valid_train_seed(tmp_path):
-    result = _run_single(tmp_path, "43")
-    assert "TRAIN_SEED must be an integer" not in result.stderr
+def test_python_reads_a_leading_zero_seed_as_the_bash_side_does():
+    from src.utils.config import seed_arg
 
-
-def test_single_fold_script_passes_the_seed_to_python():
-    text = SINGLE.read_text()
-    assert 'SEED_ARGS=(--seed "${TRAIN_SEED}")' in text
-    assert '"${SEED_ARGS[@]}"' in text
-    assert "TRAIN_SEED" in text.split("#SBATCH", 1)[0]  # documented in the header
+    assert seed_arg("043") == 43

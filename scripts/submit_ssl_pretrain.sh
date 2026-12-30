@@ -35,7 +35,8 @@
 #                 A requeued job keeps its SLURM_JOB_ID, and the training entry point
 #                 applies --override-training only once per job id (override_applied.json),
 #                 so a requeue never deletes its own progress.
-#   TRAIN_SEED    Pretraining seed (default: the config's seed, 42). Names the run
+#   PYTHON_BIN    Interpreter to run (default: the sfx-hitfinder conda env's python).
+#   TRAIN_SEED    Pretraining seed (default: the config's seed, 42; set but empty is an error). Names the run
 #                 ...-seed<S>, so it gets its own checkpoint directory and W&B run, e.g.
 #                 sbatch --export=ALL,TRAIN_SEED=43 scripts/submit_ssl_pretrain.sh 1 mae-vits16-v2
 #
@@ -71,9 +72,13 @@ FOLD="${1:?fold id required (1-4)}"
 RUN_NAME_PREFIX="${2:?run_name_prefix required, e.g. mae-vits16-v2}"
 EPOCHS="${3:-}"   # optional; omit for full 400-epoch run
 RESUME_FLAG="${RESUME_FLAG:---resume-training}"
+# Overridable so a test can put a stub interpreter here and read the argv this script builds.
+PYTHON_BIN="${PYTHON_BIN:-/home/gketawal/.conda/envs/sfx-hitfinder/bin/python}"
 
 SEED_ARGS=()
-if [[ -n "${TRAIN_SEED:-}" ]]; then
+if [[ -v TRAIN_SEED ]]; then
+    # A set-but-empty value (TRAIN_SEED=$UNSET_VAR) is refused, not read as "no seed": it would
+    # quietly run seed 42.
     # Same range as apply_seed_override (numpy seeds are < 2**32); the length guard keeps bash
     # arithmetic from overflowing on absurd input.
     [[ "${TRAIN_SEED}" =~ ^[0-9]{1,10}$ ]] && (( 10#${TRAIN_SEED} < 4294967296 )) || { echo "Error: TRAIN_SEED must be an integer in [0, 4294967296), got '${TRAIN_SEED}'." >&2; exit 1; }
@@ -95,7 +100,7 @@ if [ -n "${EPOCHS}" ]; then
     EPOCHS_ARG="--epochs ${EPOCHS}"
 fi
 
-/home/gketawal/.conda/envs/sfx-hitfinder/bin/python -u -m src.training.train_ssl_pretrain \
+"${PYTHON_BIN}" -u -m src.training.train_ssl_pretrain \
     --config configs/ssl/mae_pretrain.yaml \
     --fold "${FOLD}" \
     --run-name-prefix "${RUN_NAME_PREFIX}" \
