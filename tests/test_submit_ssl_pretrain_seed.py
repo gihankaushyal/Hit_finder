@@ -75,7 +75,10 @@ def test_seed_reaches_every_fold_job(sandbox):
 def test_without_the_flag_no_seed_is_exported(sandbox):
     result = _run_all(sandbox, ["--folds", "1"])
     assert result.returncode == 0, result.stderr
+    calls = _fold_calls(sandbox[2])
     assert "TRAIN_SEED" not in sandbox[2].read_text()
+    # Exactly the resume flag: no stray trailing comma, nothing dropped.
+    assert all("--export=ALL,RESUME_FLAG=--resume-training " in c for c in calls)
 
 
 def test_prompt_looks_at_the_directory_of_the_requested_seed(sandbox):
@@ -106,6 +109,14 @@ def test_leading_zeros_name_the_same_seed_python_uses(sandbox):
     assert "TRAIN_SEED=43" in _fold_calls(sandbox[2])[0]
 
 
+@pytest.mark.parametrize("seed, shown", [("08", "8"), ("09", "9"), ("0", "0")])
+def test_octal_looking_seeds_are_read_as_decimal(sandbox, seed, shown):
+    """Without the 10# prefix bash reads 08 as an invalid octal number and refuses it."""
+    result = _run_all(sandbox, ["--folds", "1", "--seed", seed])
+    assert result.returncode == 0, result.stderr
+    assert f"TRAIN_SEED={shown} " in _fold_calls(sandbox[2])[0]
+
+
 @pytest.mark.parametrize("seed", ["0", "4294967295"])
 def test_boundary_seeds_are_accepted(sandbox, seed):
     """Seed 0 must not fall back to the config's 42 through a truthiness check."""
@@ -117,6 +128,7 @@ def test_boundary_seeds_are_accepted(sandbox, seed):
 def test_empty_train_seed_in_the_environment_is_refused(sandbox):
     result = _run_all(sandbox, ["--folds", "1"], env_extra={"TRAIN_SEED": ""})
     assert result.returncode != 0
+    assert "TRAIN_SEED" in result.stderr
     assert not sandbox[2].exists()
 
 
@@ -147,10 +159,10 @@ def test_help_documents_the_flag():
 def single(tmp_path):
     """Run the single-fold script against a stub interpreter and read back its argv.
 
-    PYTHON_BIN points at a stub that records its arguments, so the script's last hop (env var to
+    SFX_PYTHON_BIN points at a stub that records its arguments, so the script's last hop (env var to
     python argv) is exercised for real and no training can start. `module` and `source activate`
     are stubbed on PATH, and `.secrets/wandb.env` is an empty placeholder in the temp directory.
-    The directory has no `src/` either, so even a script that ignored PYTHON_BIN would fail at once.
+    The directory has no `src/` either, so even a script that ignored SFX_PYTHON_BIN would fail at once.
     """
     bin_dir = tmp_path / "bin"
     bin_dir.mkdir()
@@ -165,15 +177,16 @@ def single(tmp_path):
     (tmp_path / ".secrets" / "wandb.env").write_text("# placeholder\n")
 
     def run(env_extra=None, args=("1", PREFIX)):
-        # An exported `module` shell function would shadow the stub on PATH.
+        # An exported `module` shell function would shadow the stub on PATH, and BASH_ENV
+        # (lmod's init on the cluster) redefines it in every new bash.
         env = {
             k: v
             for k, v in os.environ.items()
-            if k not in ("TRAIN_SEED", "CACHE_NVME", "RESUME_FLAG")
-            and not k.startswith("BASH_FUNC_module")
+            if k not in ("TRAIN_SEED", "CACHE_NVME", "RESUME_FLAG", "BASH_ENV")
+            and not k.startswith("BASH_FUNC_")
         }
         env["PATH"] = f"{bin_dir}:{env['PATH']}"
-        env["PYTHON_BIN"] = str(stub)
+        env["SFX_PYTHON_BIN"] = str(stub)
         env.update(env_extra or {})
         result = subprocess.run(
             ["bash", str(SINGLE), *args],
@@ -230,7 +243,17 @@ def test_single_fold_script_refuses_a_bad_train_seed(single, bad):
     assert argv is None  # python was never reached
 
 
-def test_python_reads_a_leading_zero_seed_as_the_bash_side_does():
+@pytest.mark.parametrize("seed, value", [("08", 8), ("09", 9), ("043", 43)])
+def test_single_fold_leading_zero_seed_means_what_python_reads(single, seed, value):
+    """Bash validates with 10#, so 08 and 09 are accepted; python must read the same number."""
     from src.utils.config import seed_arg
 
-    assert seed_arg("043") == 43
+    result, argv = single({"TRAIN_SEED": seed})
+    assert result.returncode == 0, result.stderr
+    assert seed_arg(_pair(argv, "--seed")) == value
+
+
+def test_single_fold_logs_which_interpreter_ran(single):
+    result, argv = single()
+    assert result.returncode == 0, result.stderr
+    assert "python: " in result.stdout

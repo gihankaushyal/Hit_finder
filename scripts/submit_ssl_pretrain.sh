@@ -35,7 +35,7 @@
 #                 A requeued job keeps its SLURM_JOB_ID, and the training entry point
 #                 applies --override-training only once per job id (override_applied.json),
 #                 so a requeue never deletes its own progress.
-#   PYTHON_BIN    Interpreter to run (default: the sfx-hitfinder conda env's python).
+#   SFX_PYTHON_BIN Interpreter to run (default: the sfx-hitfinder conda env's python).
 #   TRAIN_SEED    Pretraining seed (default: the config's seed, 42; set but empty is an error). Names the run
 #                 ...-seed<S>, so it gets its own checkpoint directory and W&B run, e.g.
 #                 sbatch --export=ALL,TRAIN_SEED=43 scripts/submit_ssl_pretrain.sh 1 mae-vits16-v2
@@ -73,7 +73,7 @@ RUN_NAME_PREFIX="${2:?run_name_prefix required, e.g. mae-vits16-v2}"
 EPOCHS="${3:-}"   # optional; omit for full 400-epoch run
 RESUME_FLAG="${RESUME_FLAG:---resume-training}"
 # Overridable so a test can put a stub interpreter here and read the argv this script builds.
-PYTHON_BIN="${PYTHON_BIN:-/home/gketawal/.conda/envs/sfx-hitfinder/bin/python}"
+SFX_PYTHON_BIN="${SFX_PYTHON_BIN:-/home/gketawal/.conda/envs/sfx-hitfinder/bin/python}"
 
 SEED_ARGS=()
 if [[ -v TRAIN_SEED ]]; then
@@ -100,7 +100,8 @@ if [ -n "${EPOCHS}" ]; then
     EPOCHS_ARG="--epochs ${EPOCHS}"
 fi
 
-"${PYTHON_BIN}" -u -m src.training.train_ssl_pretrain \
+echo "python: ${SFX_PYTHON_BIN}"  # which interpreter ran, in the job log
+"${SFX_PYTHON_BIN}" -u -m src.training.train_ssl_pretrain \
     --config configs/ssl/mae_pretrain.yaml \
     --fold "${FOLD}" \
     --run-name-prefix "${RUN_NAME_PREFIX}" \

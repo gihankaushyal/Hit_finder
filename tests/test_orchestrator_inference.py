@@ -416,8 +416,8 @@ def job_sandbox(sandbox):
         (work / "scripts" / script).write_text(
             re.sub(r"(?m)^/\S+/bin/python ", "python ", text)
         )
-    # submit_ssl_pretrain.sh runs "${PYTHON_BIN}" (defaults to the env's python by path)
-    env = {**env, "PYTHON_BIN": str(bin_dir / "python")}
+    # submit_ssl_pretrain.sh runs "${SFX_PYTHON_BIN}" (defaults to the env's python by path)
+    env = {**env, "SFX_PYTHON_BIN": str(bin_dir / "python")}
     return work, env, stub
 
 
